@@ -1,0 +1,42 @@
+name: cliproxyapi
+
+services:
+  cliproxyapi:
+    image: ${CLIPROXY_IMAGE:?run through bin/mockingbird}
+    pull_policy: never
+    build:
+      context: .
+      args:
+        CLIPROXY_COMMIT: ${CLIPROXY_COMMIT:?run through bin/mockingbird}
+        VERSION: ${CLIPROXY_VERSION:?run through bin/mockingbird}
+        BUILD_DATE: ${CLIPROXY_BUILD_DATE:?run through bin/mockingbird}
+    container_name: cliproxyapi
+    user: ${MOCKINGBIRD_UID:-1000}:${MOCKINGBIRD_GID:-1000}
+    environment:
+      HOME: /data
+    command: ["--config", "/config/config.yaml", "--local-model"]
+    ports: ["127.0.0.1:8317:8317"]
+    volumes:
+      - ${MOCKINGBIRD_RUNTIME:?run through bin/mockingbird}/config.yaml:/config/config.yaml:ro
+      - ${MOCKINGBIRD_RUNTIME:?run through bin/mockingbird}/auth:/data/auth
+    tmpfs: ["/tmp:size=32m,mode=1777"]
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - 'exec 3<>/dev/tcp/127.0.0.1/8317; printf "GET /healthz HTTP/1.0\r\nHost: localhost\r\n\r\n" >&3; grep -q ''"status":"ok"'' <&3'
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 2.0
+    logging: {driver: json-file, options: {max-size: 10m, max-file: "3"}}
+    stop_grace_period: 20s

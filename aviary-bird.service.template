@@ -1,0 +1,14 @@
+[Unit]
+Description=aviary bird: mockingbird lifecycle and diagnostics
+After=network.target docker.service
+
+[Service]
+WorkingDirectory=%h/aviary/birds/mockingbird
+ExecStart=%h/aviary/birds/mockingbird/mockingbird.py
+Restart=on-failure
+RestartSec=2
+Environment=PATH=%h/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+EnvironmentFile=-%h/.aviary/env
+
+[Install]
+WantedBy=default.target

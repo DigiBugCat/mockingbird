@@ -1,0 +1,380 @@
+#!/usr/bin/env python3
+"""Repeatable lifecycle for Mockingbird's proxy and patched Claude launcher."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import shlex
+import subprocess
+import sys
+import tempfile
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parent
+AVIARY_ROOT = Path(os.environ.get("AVIARY_ROOT", ROOT.parents[1])).expanduser()
+RUNTIME = Path(
+    os.environ.get(
+        "MOCKINGBIRD_RUNTIME",
+        str(AVIARY_ROOT / "runtime" / "cliproxyapi"),
+    )
+).expanduser()
+PROXY_URL = os.environ.get("MOCKINGBIRD_PROXY_URL", "http://127.0.0.1:8317")
+
+
+def load_versions() -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw in (ROOT / "versions.env").read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or not key or not value:
+            raise ValueError(f"invalid versions.env line: {raw!r}")
+        values[key] = value
+    required = {
+        "CLIPROXY_COMMIT",
+        "CLIPROXY_VERSION",
+        "CLIPROXY_BUILD_DATE",
+        "CLIPROXY_IMAGE",
+        "CLAUDE_CODE_VERSION",
+        "CLAUDE_CODE_OFFICIAL_SHA256",
+        "CLAUDE_CODE_PATCHED_SHA256",
+    }
+    missing = sorted(required - values.keys())
+    if missing:
+        raise ValueError(f"versions.env missing: {', '.join(missing)}")
+    return values
+
+
+VERSIONS = load_versions()
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def atomic_write(path: Path, content: str, mode: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    temporary_path = Path(temporary)
+    try:
+        with os.fdopen(descriptor, "w") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary_path, mode)
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def extract_api_key(config: str) -> str:
+    match = re.search(
+        r"(?ms)^api-keys:\s*\n(?:\s*#.*\n)*\s*-\s*['\"]?([^'\"\s#]+)",
+        config,
+    )
+    if not match:
+        raise ValueError(f"could not find the first api-keys entry in {RUNTIME / 'config.yaml'}")
+    return match.group(1)
+
+
+def initialize_runtime() -> str:
+    RUNTIME.mkdir(parents=True, exist_ok=True)
+    os.chmod(RUNTIME, 0o700)
+    auth = RUNTIME / "auth"
+    auth.mkdir(parents=True, exist_ok=True)
+    os.chmod(auth, 0o700)
+
+    config_path = RUNTIME / "config.yaml"
+    template = (ROOT / "config" / "config.yaml.template").read_text()
+    if template.count("__MOCKINGBIRD_API_KEY__") != 1:
+        raise ValueError("config template must contain exactly one API-key placeholder")
+    api_key = extract_api_key(config_path.read_text()) if config_path.exists() else secrets.token_urlsafe(32)
+    config = template.replace("__MOCKINGBIRD_API_KEY__", api_key)
+    atomic_write(config_path, config, 0o600)
+
+    launcher_environment = "\n".join(
+        (
+            f"CLAUDE_CODE_CUSTOM_MODEL_BASE_URL={shlex.quote(PROXY_URL)}",
+            f"CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN={shlex.quote(api_key)}",
+            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1",
+            "DISABLE_UPDATES=1",
+            "",
+        )
+    )
+    atomic_write(RUNTIME / "client.env", launcher_environment, 0o600)
+    return api_key
+
+
+def compose_environment() -> dict[str, str]:
+    environment = os.environ.copy()
+    environment.update(VERSIONS)
+    environment["MOCKINGBIRD_RUNTIME"] = str(RUNTIME.resolve())
+    environment["MOCKINGBIRD_UID"] = str(os.getuid())
+    environment["MOCKINGBIRD_GID"] = str(os.getgid())
+    return environment
+
+
+def compose(*arguments: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["docker", "compose", "--project-directory", str(ROOT), "-f", str(ROOT / "compose.yaml"), *arguments],
+        cwd=ROOT,
+        env=compose_environment(),
+        check=check,
+        text=True,
+    )
+
+
+def patch_claude(source: Path, output: Path) -> None:
+    expected = VERSIONS["CLAUDE_CODE_OFFICIAL_SHA256"]
+    actual = sha256(source)
+    if actual != expected:
+        raise ValueError(f"refusing unknown Claude input: sha256={actual}, expected={expected}")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(
+        [sys.executable, str(ROOT / "claude" / "patch_claude_2_1_207_selective.py"), str(source), str(output)],
+        cwd=ROOT / "claude",
+        check=True,
+    )
+    subprocess.run(
+        [sys.executable, str(ROOT / "claude" / "verify_claude_2_1_207_selective.py"), str(output)],
+        cwd=ROOT / "claude",
+        check=True,
+    )
+    patched = sha256(output)
+    if patched != VERSIONS["CLAUDE_CODE_PATCHED_SHA256"]:
+        raise ValueError(f"unexpected patched Claude output: sha256={patched}")
+
+
+def default_official_binary(home: Path) -> Path:
+    version = VERSIONS["CLAUDE_CODE_VERSION"]
+    return home / ".local" / "share" / "claude" / "versions" / version
+
+
+def install_claude(source_argument: str | None) -> None:
+    initialize_runtime()
+    home = Path.home()
+    source = Path(source_argument).expanduser() if source_argument else default_official_binary(home)
+    target = source.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
+    local_bin = home / ".local" / "bin"
+    local_bin.mkdir(parents=True, exist_ok=True)
+    launcher = local_bin / "claude-mockingbird"
+    official_link = local_bin / "claude-official"
+    active_link = local_bin / "claude"
+    backup = local_bin / "claude.pre-mockingbird"
+
+    if official_link.exists() or official_link.is_symlink():
+        if not official_link.is_symlink() or official_link.resolve() != source.resolve():
+            raise FileExistsError(f"refusing to replace unexpected {official_link}")
+    active_is_ours = active_link.is_symlink() and active_link.resolve() == launcher.resolve()
+    if (active_link.exists() or active_link.is_symlink()) and not active_is_ours:
+        if backup.exists() or backup.is_symlink():
+            raise FileExistsError(
+                f"refusing to replace {active_link}: backup already exists at {backup}"
+            )
+
+    patch_claude(source, target)
+    launcher_content = f'''#!/bin/sh
+set -eu
+umask 077
+RUNTIME="${{MOCKINGBIRD_RUNTIME:-{RUNTIME}}}"
+if [ ! -r "$RUNTIME/client.env" ]; then
+  echo "Mockingbird is not initialized: $RUNTIME/client.env is missing" >&2
+  exit 1
+fi
+set -a
+. "$RUNTIME/client.env"
+set +a
+exec {shlex.quote(str(target))} "$@"
+'''
+    atomic_write(launcher, launcher_content, 0o700)
+
+    if not official_link.exists() and not official_link.is_symlink():
+        temporary_official = local_bin / ".claude-official.mockingbird.tmp"
+        temporary_official.unlink(missing_ok=True)
+        temporary_official.symlink_to(source)
+        os.replace(temporary_official, official_link)
+
+    if not active_is_ours:
+        if active_link.exists() or active_link.is_symlink():
+            active_link.replace(backup)
+        temporary_active = local_bin / ".claude.mockingbird.tmp"
+        temporary_active.unlink(missing_ok=True)
+        temporary_active.symlink_to(launcher.name)
+        os.replace(temporary_active, active_link)
+
+    # Capability metadata is derived and may contain defaults from the previous
+    # proxy image. A new Claude process will repopulate it from custom.3.
+    (home / ".claude" / "cache" / "model-capabilities.json").unlink(missing_ok=True)
+
+    print(f"installed={target}")
+    print(f"launcher={active_link} -> {launcher.name}")
+    print(f"official={official_link} -> {source}")
+
+
+def proxy_health() -> dict[str, object]:
+    try:
+        with urllib.request.urlopen(f"{PROXY_URL}/healthz", timeout=2) as response:
+            body = response.read(512).decode("utf-8", "replace")
+            return {"ok": response.status == 200, "status": response.status, "body": body}
+    except (OSError, urllib.error.URLError) as error:
+        return {"ok": False, "error": str(error)}
+
+
+def verify_live_catalog() -> None:
+    config_path = RUNTIME / "config.yaml"
+    if not config_path.is_file():
+        raise ValueError(f"live proxy is reachable but {config_path} is missing")
+    api_key = extract_api_key(config_path.read_text())
+    request = urllib.request.Request(
+        f"{PROXY_URL}/v1/models?limit=1000",
+        headers={
+            "Authorization": f"Bearer {api_key}",
+            "X-CLIProxyAPI-Raw-Model-IDs": "true",
+            "User-Agent": f"claude-cli/{VERSIONS['CLAUDE_CODE_VERSION']}",
+        },
+    )
+    with urllib.request.urlopen(request, timeout=3) as response:
+        data = json.load(response)
+    actual = {
+        item["id"]: (
+            item.get("max_input_tokens"),
+            item.get("max_tokens"),
+            item.get("default_effort"),
+        )
+        for item in data.get("data", [])
+    }
+    expected = {
+        "gpt-5.6-luna": (372000, 128000, "medium"),
+        "gpt-5.6-sol": (372000, 128000, "medium"),
+        "gpt-5.6-terra": (372000, 128000, "medium"),
+        "grok-4.5": (500000, 65536, "high"),
+    }
+    if actual != expected:
+        raise ValueError(f"unexpected live custom-model catalog: {actual!r}")
+    print("live_catalog=ok (four exact models; no provider requests made)")
+
+
+def status() -> None:
+    home = Path.home()
+    official = default_official_binary(home)
+    patched = official.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
+    state: dict[str, object] = {
+        "mockingbird": "0.1.0",
+        "runtime": str(RUNTIME),
+        "runtime_initialized": (RUNTIME / "config.yaml").is_file() and (RUNTIME / "client.env").is_file(),
+        "auth_entries": len(list((RUNTIME / "auth").glob("*.json"))) if (RUNTIME / "auth").is_dir() else 0,
+        "proxy": {"url": PROXY_URL, "health": proxy_health()},
+        "claude": {
+            "version": VERSIONS["CLAUDE_CODE_VERSION"],
+            "official_present": official.is_file(),
+            "official_hash_ok": official.is_file() and sha256(official) == VERSIONS["CLAUDE_CODE_OFFICIAL_SHA256"],
+            "patched_present": patched.is_file(),
+            "patched_hash_ok": patched.is_file() and sha256(patched) == VERSIONS["CLAUDE_CODE_PATCHED_SHA256"],
+        },
+        "cliproxy": {
+            "version": VERSIONS["CLIPROXY_VERSION"],
+            "commit": VERSIONS["CLIPROXY_COMMIT"],
+            "image": VERSIONS["CLIPROXY_IMAGE"],
+        },
+    }
+    print(json.dumps(state, indent=2, sort_keys=True))
+    compose("ps", check=False)
+
+
+def verify() -> None:
+    subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", str(ROOT / "tests"), "-p", "test_*.py"],
+        cwd=ROOT,
+        check=True,
+    )
+    compose("config", "--quiet")
+
+    source = default_official_binary(Path.home())
+    if source.is_file():
+        with tempfile.TemporaryDirectory(prefix="mockingbird-claude-") as temporary:
+            patch_claude(source, Path(temporary) / "claude")
+    else:
+        print(f"claude_patch=skipped (official input absent at {source})")
+    if proxy_health().get("ok"):
+        verify_live_catalog()
+    else:
+        print("live_catalog=skipped (proxy not running)")
+    print("verify=ok (no provider requests made)")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="mockingbird")
+    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers.add_parser("init", help="create or repair secret runtime state")
+    subparsers.add_parser("build", help="build the pinned CLIProxy image and run its Go tests")
+    subparsers.add_parser("up", help="start the loopback proxy")
+    subparsers.add_parser("down", help="stop the loopback proxy")
+    subparsers.add_parser("restart", help="restart the loopback proxy")
+    subparsers.add_parser("logs", help="follow proxy logs")
+    subparsers.add_parser("status", help="show a secret-free local status report")
+    subparsers.add_parser("verify", help="run all no-cost release checks")
+
+    auth_parser = subparsers.add_parser("auth", help="authenticate a custom-model provider")
+    auth_parser.add_argument("provider", choices=("codex", "xai"))
+
+    patch_parser = subparsers.add_parser("patch-claude", help="build and verify a local patched Claude executable")
+    patch_parser.add_argument("source", nargs="?")
+    patch_parser.add_argument("output", nargs="?")
+
+    install_parser = subparsers.add_parser("install-claude", help="patch Claude and install secret-free launchers")
+    install_parser.add_argument("source", nargs="?")
+
+    arguments = parser.parse_args()
+    if arguments.command == "init":
+        initialize_runtime()
+        print(f"runtime={RUNTIME}")
+    elif arguments.command == "build":
+        compose("build")
+    elif arguments.command == "up":
+        initialize_runtime()
+        compose("up", "-d")
+    elif arguments.command == "down":
+        compose("down")
+    elif arguments.command == "restart":
+        compose("restart")
+    elif arguments.command == "logs":
+        compose("logs", "--tail", "100", "-f")
+    elif arguments.command == "status":
+        status()
+    elif arguments.command == "verify":
+        verify()
+    elif arguments.command == "auth":
+        initialize_runtime()
+        flag = "--codex-device-login" if arguments.provider == "codex" else "--xai-login"
+        command = ["run", "--rm", "--no-deps", "cliproxyapi", "--config", "/config/config.yaml", flag]
+        if arguments.provider == "xai":
+            command.append("--no-browser")
+        compose(*command)
+    elif arguments.command == "patch-claude":
+        home = Path.home()
+        source = Path(arguments.source).expanduser() if arguments.source else default_official_binary(home)
+        output = (
+            Path(arguments.output).expanduser()
+            if arguments.output
+            else source.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
+        )
+        patch_claude(source, output)
+    elif arguments.command == "install-claude":
+        install_claude(arguments.source)
+
+
+if __name__ == "__main__":
+    main()

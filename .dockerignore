@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!docker-entrypoint.sh
+!patches/
+!patches/custom-models.patch
+!config/config.yaml.template
+!tests/cliproxy_priority_test.go

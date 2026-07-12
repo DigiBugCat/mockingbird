@@ -1,0 +1,252 @@
+diff --git a/internal/registry/model_registry.go b/internal/registry/model_registry.go
+index 1bc2715..be4cbdd 100644
+--- a/internal/registry/model_registry.go
++++ b/internal/registry/model_registry.go
+@@ -102,6 +102,8 @@ type ThinkingSupport struct {
+ 	// Levels defines discrete reasoning effort levels (e.g., "low", "medium", "high").
+ 	// When set, the model uses level-based reasoning instead of token budgets.
+ 	Levels []string `json:"levels,omitempty" yaml:"levels,omitempty"`
++	// DefaultEffort is the provider-recommended reasoning effort when no override is supplied.
++	DefaultEffort string `json:"default_effort,omitempty" yaml:"default-effort,omitempty"`
+ }
+ 
+ // ModelRegistration tracks a model's availability
+@@ -1220,6 +1222,20 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string)
+ 		}
+ 		result["max_input_tokens"] = maxInput
+ 		result["max_tokens"] = maxOutput
++		if thinking := model.Thinking; thinking != nil && len(thinking.Levels) > 0 {
++			defaultEffort := thinking.DefaultEffort
++			if defaultEffort == "" {
++				switch strings.ToLower(model.ID) {
++				case "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna":
++					defaultEffort = "medium"
++				case "grok-4.5":
++					defaultEffort = "high"
++				}
++			}
++			if defaultEffort != "" {
++				result["default_effort"] = defaultEffort
++			}
++		}
+ 		return result
+ 
+ 	case "gemini":
+diff --git a/internal/runtime/executor/xai_executor.go b/internal/runtime/executor/xai_executor.go
+index 3df00ad..d132999 100644
+--- a/internal/runtime/executor/xai_executor.go
++++ b/internal/runtime/executor/xai_executor.go
+@@ -1060,7 +1060,8 @@ func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Reque
+ 	if sessionID := xaiExecutionSessionID(req, opts); sessionID != "" {
+ 		return sessionID, nil
+ 	}
+-	if !xaiRequiresIsolatedConversation(baseModel) {
++	isComposer := xaiRequiresIsolatedConversation(baseModel)
++	if !isComposer && !sourceFormatEqual(opts.SourceFormat, sdktranslator.FormatClaude) {
+ 		return "", nil
+ 	}
+ 	cached, ok, errCache := helps.ClaudeCodePromptCache(ctx, req.Model, req.Payload, opts.Headers)
+@@ -1070,6 +1071,9 @@ func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Reque
+ 	if ok {
+ 		return cached.ID, nil
+ 	}
++	if !isComposer {
++		return "", nil
++	}
+ 	return uuid.NewString(), nil
+ }
+ 
+diff --git a/internal/runtime/executor/xai_executor_test.go b/internal/runtime/executor/xai_executor_test.go
+index 99b4610..2412a2b 100644
+--- a/internal/runtime/executor/xai_executor_test.go
++++ b/internal/runtime/executor/xai_executor_test.go
+@@ -1394,6 +1394,34 @@ func TestXAIExecutorComposerReusesClaudeCodeSession(t *testing.T) {
+ 	}
+ }
+ 
++func TestXAIExecutorGrokReusesClaudeCodeSession(t *testing.T) {
++	exec := NewXAIExecutor(&config.Config{})
++	payload := []byte(`{"model":"grok-4.5","metadata":{"user_id":"{\"session_id\":\"grok-cache-session-1\"}"},"input":"hello"}`)
++	req := cliproxyexecutor.Request{Model: "grok-4.5", Payload: payload}
++	opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatClaude, Stream: true}
++
++	first, err := exec.prepareResponsesRequest(context.Background(), req, opts, true)
++	if err != nil {
++		t.Fatalf("prepareResponsesRequest first error: %v", err)
++	}
++	second, err := exec.prepareResponsesRequest(context.Background(), req, opts, true)
++	if err != nil {
++		t.Fatalf("prepareResponsesRequest second error: %v", err)
++	}
++
++	firstKey := gjson.GetBytes(first.body, "prompt_cache_key").String()
++	secondKey := gjson.GetBytes(second.body, "prompt_cache_key").String()
++	if firstKey == "" {
++		t.Fatalf("first prompt_cache_key is empty; body=%s", string(first.body))
++	}
++	if secondKey != firstKey {
++		t.Fatalf("same Claude Code session produced different prompt_cache_key: first=%q second=%q", firstKey, secondKey)
++	}
++	if first.sessionID != firstKey {
++		t.Fatalf("sessionID = %q, want prompt_cache_key %q", first.sessionID, firstKey)
++	}
++}
++
+ func TestSanitizeXAIInputEncryptedContent_DropsInvalidReasoningBlob(t *testing.T) {
+ 	body := []byte(`{"model":"grok-4.3","input":[{"type":"reasoning","summary":[],"encrypted_content":"bad"},{"type":"reasoning","summary":[],"encrypted_content":"gAAAAABinvalid-gpt-shape"},{"role":"user","content":"hi"}]}`)
+ 	got := sanitizeXAIInputEncryptedContent(body)
+diff --git a/sdk/api/handlers/claude/code_handlers.go b/sdk/api/handlers/claude/code_handlers.go
+index e9bdd60..26f94a2 100644
+--- a/sdk/api/handlers/claude/code_handlers.go
++++ b/sdk/api/handlers/claude/code_handlers.go
+@@ -156,9 +156,16 @@ func rewriteClaudeDDModelInBody(rawJSON []byte) []byte {
+ //   - c: The Gin context for the request.
+ func (h *ClaudeCodeAPIHandler) ClaudeModels(c *gin.Context) {
+ 	models := h.Models()
+-	for i := range models {
+-		if id, ok := models[i]["id"].(string); ok {
+-			models[i]["id"] = util.EnsureClaudeModelIDPrefix(id)
++	rawModelIDs := false
++	if c.Request != nil {
++		rawModelIDsHeader := c.GetHeader("X-CLIProxyAPI-Raw-Model-IDs")
++		rawModelIDs = rawModelIDsHeader == "1" || strings.EqualFold(rawModelIDsHeader, "true")
++	}
++	if !rawModelIDs {
++		for i := range models {
++			if id, ok := models[i]["id"].(string); ok {
++				models[i]["id"] = util.EnsureClaudeModelIDPrefix(id)
++			}
+ 		}
+ 	}
+ 	sortClaudeModelsByDisplayName(models)
+diff --git a/sdk/api/handlers/claude/code_handlers_model_test.go b/sdk/api/handlers/claude/code_handlers_model_test.go
+index 1dc77d1..8d18df3 100644
+--- a/sdk/api/handlers/claude/code_handlers_model_test.go
++++ b/sdk/api/handlers/claude/code_handlers_model_test.go
+@@ -64,6 +64,126 @@ func TestClaudeModelsResponseUsesConfiguredDisplayName(t *testing.T) {
+ 	t.Fatalf("model %q not found in response", modelID)
+ }
+ 
++func TestClaudeModelsResponseCanPreserveRawModelID(t *testing.T) {
++	const clientID = "claude-raw-model-catalog-test"
++	const modelID = "gpt-5.6-sol"
++	registryRef := registry.GetGlobalRegistry()
++	registryRef.RegisterClient(clientID, "claude", []*registry.ModelInfo{{
++		ID: modelID, Object: "model", OwnedBy: "test", DisplayName: "GPT-5.6-Sol",
++	}})
++	t.Cleanup(func() {
++		registryRef.UnregisterClient(clientID)
++	})
++
++	for _, headerValue := range []string{"1", "true", "TRUE"} {
++		t.Run(headerValue, func(t *testing.T) {
++			recorder := httptest.NewRecorder()
++			ctx, _ := gin.CreateTestContext(recorder)
++			ctx.Request = httptest.NewRequest("GET", "/v1/models?limit=1000", nil)
++			ctx.Request.Header.Set("X-CLIProxyAPI-Raw-Model-IDs", headerValue)
++			NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{}).ClaudeModels(ctx)
++
++			var response struct {
++				Data []struct {
++					ID string `json:"id"`
++				} `json:"data"`
++			}
++			if errUnmarshal := json.Unmarshal(recorder.Body.Bytes(), &response); errUnmarshal != nil {
++				t.Fatalf("decode response: %v", errUnmarshal)
++			}
++			for _, model := range response.Data {
++				if model.ID == modelID {
++					return
++				}
++			}
++			t.Fatalf("raw model %q not found in response: %s", modelID, recorder.Body.String())
++		})
++	}
++}
++
++func TestClaudeModelsResponseIncludesCustomModelRuntimeMetadata(t *testing.T) {
++	const clientID = "claude-runtime-metadata-catalog-test"
++	const modelID = "gpt-5.6-sol"
++	registryRef := registry.GetGlobalRegistry()
++	registryRef.RegisterClient(clientID, "codex", []*registry.ModelInfo{{
++		ID:                  modelID,
++		Object:              "model",
++		OwnedBy:             "openai",
++		DisplayName:         "GPT 5.6 Sol",
++		ContextLength:       372000,
++		MaxCompletionTokens: 128000,
++		Thinking: &registry.ThinkingSupport{
++			Levels: []string{"low", "medium", "high", "xhigh", "max"},
++		},
++	}})
++	t.Cleanup(func() {
++		registryRef.UnregisterClient(clientID)
++	})
++
++	recorder := httptest.NewRecorder()
++	ctx, _ := gin.CreateTestContext(recorder)
++	ctx.Request = httptest.NewRequest("GET", "/v1/models?limit=1000", nil)
++	ctx.Request.Header.Set("X-CLIProxyAPI-Raw-Model-IDs", "true")
++	NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{}).ClaudeModels(ctx)
++
++	var response struct {
++		Data []struct {
++			ID             string `json:"id"`
++			MaxInputTokens int    `json:"max_input_tokens"`
++			MaxTokens      int    `json:"max_tokens"`
++			DefaultEffort  string `json:"default_effort"`
++		} `json:"data"`
++	}
++	if errUnmarshal := json.Unmarshal(recorder.Body.Bytes(), &response); errUnmarshal != nil {
++		t.Fatalf("decode response: %v", errUnmarshal)
++	}
++	for _, model := range response.Data {
++		if model.ID != modelID {
++			continue
++		}
++		if model.MaxInputTokens != 372000 || model.MaxTokens != 128000 {
++			t.Fatalf("limits = (%d, %d), want (372000, 128000)", model.MaxInputTokens, model.MaxTokens)
++		}
++		if model.DefaultEffort != "medium" {
++			t.Fatalf("default_effort = %q, want medium", model.DefaultEffort)
++		}
++		return
++	}
++	t.Fatalf("model %q not found in response: %s", modelID, recorder.Body.String())
++}
++
++func TestClaudeModelsResponseEncodesNonClaudeModelByDefault(t *testing.T) {
++	const clientID = "claude-encoded-model-catalog-test"
++	const modelID = "gpt-5.6-sol"
++	const wantModelID = "claude-fable-5-dd-los-6.5-tpg"
++	registryRef := registry.GetGlobalRegistry()
++	registryRef.RegisterClient(clientID, "claude", []*registry.ModelInfo{{
++		ID: modelID, Object: "model", OwnedBy: "test", DisplayName: "GPT-5.6-Sol",
++	}})
++	t.Cleanup(func() {
++		registryRef.UnregisterClient(clientID)
++	})
++
++	recorder := httptest.NewRecorder()
++	ctx, _ := gin.CreateTestContext(recorder)
++	NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{}).ClaudeModels(ctx)
++
++	var response struct {
++		Data []struct {
++			ID string `json:"id"`
++		} `json:"data"`
++	}
++	if errUnmarshal := json.Unmarshal(recorder.Body.Bytes(), &response); errUnmarshal != nil {
++		t.Fatalf("decode response: %v", errUnmarshal)
++	}
++	for _, model := range response.Data {
++		if model.ID == wantModelID {
++			return
++		}
++	}
++	t.Fatalf("encoded model %q not found in response: %s", wantModelID, recorder.Body.String())
++}
++
+ func TestRewriteClaudeDDModelInBody(t *testing.T) {
+ 	tests := []struct {
+ 		name      string

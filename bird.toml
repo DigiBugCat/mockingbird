@@ -1,0 +1,15 @@
+# ~/aviary/birds/mockingbird/bird.toml
+name      = "mockingbird"
+box       = "pelican"
+port      = 7332
+platforms = ["linux"]
+deps      = ["uv", "docker", "python3"]
+launch    = "./mockingbird.py"
+health    = "curl -sf http://127.0.0.1:7332/birdz"
+menubar   = false
+ref_mode  = "soft"
+desc      = "Frozen Claude Code distribution and isolated GPT/Grok model gateway"
+
+# The CLIProxy data plane is live on loopback :8317. The optional bird door is
+# planned until its separate user service is deployed.
+status    = "planned"
