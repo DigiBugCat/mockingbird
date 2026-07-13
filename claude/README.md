@@ -14,9 +14,11 @@ pinned version/hash below, and writes the patched copy on that machine.
 - Custom model and capability discovery request raw model IDs, so context,
   output, default-effort, and auto-compaction metadata attach to the actual
   selected model.
-- GPT models retain their 372k nominal Codex window, use the 353.4k effective
-  budget, and start compaction at Codex's 334.8k watermark. The advertised 128k
-  output value remains a ceiling rather than becoming every request's default.
+- GPT models use the context limit currently advertised by the Codex model
+  registry (272k during the temporary rollback, 372k when restored). Their
+  auto-compaction window is derived from that live limit, so Claude Code adapts
+  without a Mockingbird release. The advertised 128k output value remains a
+  ceiling rather than becoming every request's default.
 - Grok 4.5 retains its 500k context and starts compaction at xAI's 400k
   model-specific watermark. Its OAuth compact leg uses the official xAI API,
   then the opaque result is summarized through the Grok Build inference path;
@@ -42,7 +44,7 @@ sha256: 85e7e988a392d859f90802ca21fb26e89d3c9ab527f5ed0b08df3955e34d5c83
 Deterministic patched output:
 
 ```text
-sha256: 5857b22eb232f7d8fba4a164a027bc034e929546ca90b76b1487008ebf33994e
+sha256: f450dfdd748816f438d1924580afaed1ac15287c66e7fc10e84d072e608bae28
 ```
 
 Rebuild and verify directly:

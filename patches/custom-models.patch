@@ -11,18 +11,21 @@ index 1bc2715..8f47375 100644
  }
  
  // ModelRegistration tracks a model's availability
-@@ -1220,6 +1222,31 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string)
+@@ -1220,6 +1222,34 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string)
  		}
  		result["max_input_tokens"] = maxInput
  		result["max_tokens"] = maxOutput
 +		// Claude Code subtracts its own 33k output/compaction reserve from this
-+		// window. 367.8k therefore produces Codex's 334.8k auto-compact
-+		// watermark. Grok's model-specific 80% threshold is 400k; 433k produces
-+		// that trigger after the same 33k Claude reserve. Both leave the native
-+		// compact request inside the provider's advertised context.
++		// window. Codex keeps another 4.2k inside the provider-advertised context,
++		// so derive its threshold from the live model registration rather than
++		// pinning the product's temporarily changing 272k/372k context limit.
++		// Grok's model-specific 80% threshold is 400k; 433k produces that trigger
++		// after the same 33k Claude reserve.
 +		switch strings.ToLower(model.ID) {
 +		case "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna":
-+			result["auto_compact_window"] = 367800
++			if maxInput > 4200 {
++				result["auto_compact_window"] = maxInput - 4200
++			}
 +		case "grok-4.5":
 +			result["auto_compact_window"] = 433000
 +		}
@@ -728,7 +731,7 @@ new file mode 100644
 index 0000000..eaa7bc6
 --- /dev/null
 +++ b/internal/runtime/executor/xai_executor_claude_compact_bridge_test.go
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,318 @@
 +package executor
 +
 +import (
@@ -864,6 +867,12 @@ index 0000000..eaa7bc6
 +	}
 +	if got := gjson.GetBytes(resp.Payload, "content.0.text").String(); got != "ordinary Grok summary text" {
 +		t.Fatalf("Claude response text = %q, want ordinary Grok summary text; payload=%s", got, resp.Payload)
++	}
++	if got := gjson.GetBytes(resp.Payload, "usage.input_tokens").Int(); got != 20 {
++		t.Fatalf("Claude response input_tokens = %d, want 20; payload=%s", got, resp.Payload)
++	}
++	if got := gjson.GetBytes(resp.Payload, "usage.output_tokens").Int(); got != 3 {
++		t.Fatalf("Claude response output_tokens = %d, want 3; payload=%s", got, resp.Payload)
 +	}
 +}
 +
@@ -1108,7 +1117,7 @@ diff --git a/sdk/api/handlers/claude/code_handlers_model_test.go b/sdk/api/handl
 index 1dc77d1..3ab080c 100644
 --- a/sdk/api/handlers/claude/code_handlers_model_test.go
 +++ b/sdk/api/handlers/claude/code_handlers_model_test.go
-@@ -64,6 +64,170 @@ func TestClaudeModelsResponseUsesConfiguredDisplayName(t *testing.T) {
+@@ -64,6 +64,166 @@ func TestClaudeModelsResponseUsesConfiguredDisplayName(t *testing.T) {
  	t.Fatalf("model %q not found in response", modelID)
  }
  
@@ -1149,59 +1158,55 @@ index 1dc77d1..3ab080c 100644
 +	}
 +}
 +
-+func TestClaudeModelsResponseIncludesCustomModelRuntimeMetadata(t *testing.T) {
-+	const clientID = "claude-runtime-metadata-catalog-test"
-+	const modelID = "gpt-5.6-sol"
-+	registryRef := registry.GetGlobalRegistry()
-+	registryRef.RegisterClient(clientID, "codex", []*registry.ModelInfo{{
-+		ID:                  modelID,
-+		Object:              "model",
-+		OwnedBy:             "openai",
-+		DisplayName:         "GPT 5.6 Sol",
-+		ContextLength:       372000,
-+		MaxCompletionTokens: 128000,
-+		Thinking: &registry.ThinkingSupport{
-+			Levels: []string{"low", "medium", "high", "xhigh", "max"},
-+		},
-+	}})
-+	t.Cleanup(func() {
-+		registryRef.UnregisterClient(clientID)
-+	})
++func TestClaudeModelsResponseDerivesCodexCompactionFromRuntimeContext(t *testing.T) {
++	for _, testCase := range []struct {
++		name          string
++		contextLength int
++	}{{"temporary-272k", 272000}, {"restored-372k", 372000}} {
++		t.Run(testCase.name, func(t *testing.T) {
++			contextLength := testCase.contextLength
++			const clientID = "claude-runtime-metadata-catalog-test"
++			const modelID = "gpt-5.6-sol"
++			registryRef := registry.GetGlobalRegistry()
++			registryRef.RegisterClient(clientID, "codex", []*registry.ModelInfo{{
++				ID:                  modelID,
++				Object:              "model",
++				OwnedBy:             "openai",
++				DisplayName:         "GPT 5.6 Sol",
++				ContextLength:       contextLength,
++				MaxCompletionTokens: 128000,
++				Thinking: &registry.ThinkingSupport{
++					Levels: []string{"low", "medium", "high", "xhigh", "max"},
++				},
++			}})
++			t.Cleanup(func() {
++				registryRef.UnregisterClient(clientID)
++			})
 +
-+	recorder := httptest.NewRecorder()
-+	ctx, _ := gin.CreateTestContext(recorder)
-+	ctx.Request = httptest.NewRequest("GET", "/v1/models?limit=1000", nil)
-+	ctx.Request.Header.Set("X-CLIProxyAPI-Raw-Model-IDs", "true")
-+	NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{}).ClaudeModels(ctx)
++			recorder := httptest.NewRecorder()
++			ctx, _ := gin.CreateTestContext(recorder)
++			ctx.Request = httptest.NewRequest("GET", "/v1/models?limit=1000", nil)
++			ctx.Request.Header.Set("X-CLIProxyAPI-Raw-Model-IDs", "true")
++			NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{}).ClaudeModels(ctx)
 +
-+	var response struct {
-+		Data []struct {
-+			ID                string `json:"id"`
-+			MaxInputTokens    int    `json:"max_input_tokens"`
-+			MaxTokens         int    `json:"max_tokens"`
-+			DefaultEffort     string `json:"default_effort"`
-+			AutoCompactWindow int    `json:"auto_compact_window"`
-+		} `json:"data"`
++			model := gjson.Get(recorder.Body.String(), `data.#(id=="gpt-5.6-sol")`)
++			if !model.Exists() {
++				t.Fatalf("model %q not found in response: %s", modelID, recorder.Body.String())
++			}
++			if got := int(model.Get("max_input_tokens").Int()); got != contextLength {
++				t.Fatalf("max_input_tokens = %d, want %d", got, contextLength)
++			}
++			if got := model.Get("max_tokens").Int(); got != 128000 {
++				t.Fatalf("max_tokens = %d, want 128000", got)
++			}
++			if got := int(model.Get("auto_compact_window").Int()); got != contextLength-4200 {
++				t.Fatalf("auto_compact_window = %d, want %d", got, contextLength-4200)
++			}
++			if got := model.Get("default_effort").String(); got != "medium" {
++				t.Fatalf("default_effort = %q, want medium", got)
++			}
++		})
 +	}
-+	if errUnmarshal := json.Unmarshal(recorder.Body.Bytes(), &response); errUnmarshal != nil {
-+		t.Fatalf("decode response: %v", errUnmarshal)
-+	}
-+	for _, model := range response.Data {
-+		if model.ID != modelID {
-+			continue
-+		}
-+		if model.MaxInputTokens != 372000 || model.MaxTokens != 128000 {
-+			t.Fatalf("limits = (%d, %d), want (372000, 128000)", model.MaxInputTokens, model.MaxTokens)
-+		}
-+		if model.AutoCompactWindow != 367800 {
-+			t.Fatalf("auto_compact_window = %d, want 367800", model.AutoCompactWindow)
-+		}
-+		if model.DefaultEffort != "medium" {
-+			t.Fatalf("default_effort = %q, want medium", model.DefaultEffort)
-+		}
-+		return
-+	}
-+	t.Fatalf("model %q not found in response: %s", modelID, recorder.Body.String())
 +}
 +
 +func TestClaudeModelsResponseIncludesGrokAutoCompactWindow(t *testing.T) {
