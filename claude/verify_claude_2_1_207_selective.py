@@ -9,7 +9,7 @@ import sys
 import patch_claude_2_1_207 as base
 
 
-EXPECTED = "0e831e65aae5fb1ad734395ab7f22d8c1e84ce081a344c1f2129ce1cb92865c3"
+EXPECTED = "b12cc63bfa469d8433f4e3515c48ced036db3507bd88fe2eae70cd1425118ecf"
 
 
 path = sys.argv[1]
@@ -37,13 +37,20 @@ with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCES
         b"baseURL:F?_s().BASE_API_URL:process.env.CLAUDE_CODE_CUSTOM_MODEL_BASE_URL",
         b'i.length===1&&i[0].kind==="server"&&i[0].name==="duck-agents"',
         b'function ktg(e){if(xn()!=="firstParty"||!/^claude/.test(e))return!1;',
+        b"Claude Haiku 4.5 < Sonnet 5 < Opus 4.8 < Fable 5; GPT-5.6 Luna < Terra < Sol",
+        b"Fast, token-efficient multi-step engineering/agentic tools: Grok 4.5; verify facts",
         b"a.data.data.filter((d)=>d.id)",
         b"model:E.string()",
+        b"auto_compact_window:E.number().optional()",
+        b"u=tyc(e)?.auto_compact_window",
+        b"let s=tyc(e);if(s?.max_tokens>=4096)r=s.max_tokens,t=Math.min(t,r)",
     ):
         if marker not in source:
             raise ValueError(f"missing patched source marker: {marker!r}")
     if bytecode != (0, 0):
         raise ValueError(f"entry bytecode span={bytecode}, expected=(0, 0)")
+    if b"t=o?Math.min(t,r):r" in source:
+        raise ValueError("custom max output tokens must remain a cap, not a per-request default")
 
 print("sha256=" + actual)
 print("native_transport=unchanged first-party URL and stored login")

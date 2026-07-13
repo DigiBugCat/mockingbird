@@ -1,5 +1,5 @@
 diff --git a/internal/registry/model_registry.go b/internal/registry/model_registry.go
-index 1bc2715..be4cbdd 100644
+index 1bc2715..8f47375 100644
 --- a/internal/registry/model_registry.go
 +++ b/internal/registry/model_registry.go
 @@ -102,6 +102,8 @@ type ThinkingSupport struct {
@@ -11,10 +11,21 @@ index 1bc2715..be4cbdd 100644
  }
  
  // ModelRegistration tracks a model's availability
-@@ -1220,6 +1222,20 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string)
+@@ -1220,6 +1222,31 @@ func (r *ModelRegistry) convertModelToMap(model *ModelInfo, handlerType string)
  		}
  		result["max_input_tokens"] = maxInput
  		result["max_tokens"] = maxOutput
++		// Claude Code subtracts its own 33k output/compaction reserve from this
++		// window. 367.8k therefore produces Codex's 334.8k auto-compact
++		// watermark. Grok's model-specific 80% threshold is 400k; 433k produces
++		// that trigger after the same 33k Claude reserve. Both leave the native
++		// compact request inside the provider's advertised context.
++		switch strings.ToLower(model.ID) {
++		case "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna":
++			result["auto_compact_window"] = 367800
++		case "grok-4.5":
++			result["auto_compact_window"] = 433000
++		}
 +		if thinking := model.Thinking; thinking != nil && len(thinking.Levels) > 0 {
 +			defaultEffort := thinking.DefaultEffort
 +			if defaultEffort == "" {
@@ -32,11 +43,667 @@ index 1bc2715..be4cbdd 100644
  		return result
  
  	case "gemini":
+diff --git a/internal/runtime/executor/codex_executor.go b/internal/runtime/executor/codex_executor.go
+index d9ac0c2..e03b41f 100644
+--- a/internal/runtime/executor/codex_executor.go
++++ b/internal/runtime/executor/codex_executor.go
+@@ -40,6 +40,10 @@ const (
+ 	codexDefaultImageToolModel = "gpt-image-2"
+ 	codexResponsesLiteHeader   = "X-OpenAI-Internal-Codex-Responses-Lite"
+ 	codexResponsesLiteMetadata = "client_metadata.ws_request_header_x_openai_internal_codex_responses_lite"
++	claudeCodePinnedUserAgent  = "claude-cli/2.1.207"
++	claudeCodeCompactPreamble  = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
++	claudeCodeCompactTask      = "Your task is to create a detailed summary"
++	claudeCodeCompactReminder  = "REMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task."
+ )
+ 
+ var dataTag = []byte("data:")
+@@ -243,6 +247,183 @@ func translateCodexRequestPair(from, to sdktranslator.Format, model string, orig
+ 	return originalTranslated, body
+ }
+ 
++// bridgePinnedClaudeCodeCompaction adapts Claude Code 2.1.207's client-side
++// summary request to Codex's native two-step compaction flow. Claude sends the
++// entire conversation followed by a stable summary prompt; sending that request
++// directly to /responses can exceed the Codex context window before Claude gets
++// a chance to replace the history with the generated summary.
++//
++// Keep this gated to the pinned client and its exact compaction prompt. Other
++// Claude-compatible callers, ordinary Claude turns, and direct Responses API
++// compaction requests must retain their existing behavior.
++func (e *CodexExecutor) bridgePinnedClaudeCodeCompaction(
++	ctx context.Context,
++	auth *cliproxyauth.Auth,
++	req cliproxyexecutor.Request,
++	opts cliproxyexecutor.Options,
++	body []byte,
++) ([]byte, error) {
++	return bridgePinnedClaudeCodeCompaction(ctx, auth, req, opts, body, "codex executor", claudeCodeCompactRequestBody, e.executeCompact)
++}
++
++type claudeCodeCompactRequestBuilder func([]byte, [][]byte) ([]byte, error)
++
++type claudeCodeCompactExecutor func(
++	context.Context,
++	*cliproxyauth.Auth,
++	cliproxyexecutor.Request,
++	cliproxyexecutor.Options,
++) (cliproxyexecutor.Response, error)
++
++func bridgePinnedClaudeCodeCompaction(
++	ctx context.Context,
++	auth *cliproxyauth.Auth,
++	req cliproxyexecutor.Request,
++	opts cliproxyexecutor.Options,
++	body []byte,
++	executorName string,
++	buildCompactRequest claudeCodeCompactRequestBuilder,
++	executeCompact claudeCodeCompactExecutor,
++) ([]byte, error) {
++	if !isPinnedClaudeCodeCompactionRequest(opts.SourceFormat, opts.Headers, req.Payload) {
++		return body, nil
++	}
++
++	input := gjson.GetBytes(body, "input")
++	if !input.IsArray() {
++		return nil, fmt.Errorf("%s: Claude Code compaction bridge expected an input array", executorName)
++	}
++	items := input.Array()
++	if len(items) < 2 {
++		return nil, fmt.Errorf("%s: Claude Code compaction bridge requires history and a summary request", executorName)
++	}
++
++	summaryRequest := []byte(items[len(items)-1].Raw)
++	compactItems := make([][]byte, 0, len(items)-1)
++	for _, item := range items[:len(items)-1] {
++		compactItems = append(compactItems, []byte(item.Raw))
++	}
++
++	compactBody, errSet := buildCompactRequest(body, compactItems)
++	if errSet != nil {
++		return nil, errSet
++	}
++
++	compactReq := cliproxyexecutor.Request{
++		Model:    req.Model,
++		Payload:  compactBody,
++		Format:   sdktranslator.FormatOpenAIResponse,
++		Metadata: req.Metadata,
++	}
++	compactOpts := opts
++	compactOpts.Stream = false
++	compactOpts.Alt = "responses/compact"
++	compactOpts.OriginalRequest = nil
++	compactOpts.SourceFormat = sdktranslator.FormatOpenAIResponse
++	compactOpts.ResponseFormat = sdktranslator.FormatOpenAIResponse
++	compactOpts.RequestAfterAuthInterceptor = nil
++
++	compactResp, errCompact := executeCompact(ctx, auth, compactReq, compactOpts)
++	if errCompact != nil {
++		return nil, fmt.Errorf("%s: Claude Code native compaction failed: %w", executorName, errCompact)
++	}
++	compactOutput := gjson.GetBytes(compactResp.Payload, "output")
++	if !compactOutput.IsArray() || len(compactOutput.Array()) == 0 {
++		return nil, fmt.Errorf("%s: Claude Code native compaction returned no output", executorName)
++	}
++
++	bridgedItems := make([][]byte, 0, len(compactOutput.Array())+1)
++	compactionItems := 0
++	for _, item := range compactOutput.Array() {
++		itemType := item.Get("type").String()
++		if itemType == "compaction" || itemType == "compaction_summary" {
++			compactionItems++
++		}
++		bridgedItems = append(bridgedItems, []byte(item.Raw))
++	}
++	if compactionItems != 1 {
++		return nil, fmt.Errorf("%s: Claude Code native compaction returned %d compaction items, expected one", executorName, compactionItems)
++	}
++	bridgedItems = append(bridgedItems, summaryRequest)
++
++	bridgedBody, errSet := sjson.SetRawBytes(body, "input", codexRawJSONArray(bridgedItems))
++	if errSet != nil {
++		return nil, fmt.Errorf("%s: build Claude Code summary payload: %w", executorName, errSet)
++	}
++	return bridgedBody, nil
++}
++
++func claudeCodeCompactRequestBody(body []byte, inputItems [][]byte) ([]byte, error) {
++	compactBody := []byte(`{"input":[]}`)
++	for _, path := range []string{
++		"model",
++		"instructions",
++		"tools",
++		"parallel_tool_calls",
++		"reasoning",
++		"service_tier",
++		"prompt_cache_key",
++		"text",
++	} {
++		value := gjson.GetBytes(body, path)
++		if !value.Exists() {
++			continue
++		}
++		var errSet error
++		compactBody, errSet = sjson.SetRawBytes(compactBody, path, []byte(value.Raw))
++		if errSet != nil {
++			return nil, fmt.Errorf("codex executor: copy %s into Claude Code compact payload: %w", path, errSet)
++		}
++	}
++	var errSet error
++	compactBody, errSet = sjson.SetRawBytes(compactBody, "input", codexRawJSONArray(inputItems))
++	if errSet != nil {
++		return nil, fmt.Errorf("codex executor: build Claude Code compact payload: %w", errSet)
++	}
++	return compactBody, nil
++}
++
++func isPinnedClaudeCodeCompactionRequest(from sdktranslator.Format, headers http.Header, payload []byte) bool {
++	if from != sdktranslator.FormatClaude || !strings.HasPrefix(headers.Get("User-Agent"), claudeCodePinnedUserAgent) {
++		return false
++	}
++
++	messages := gjson.GetBytes(payload, "messages")
++	if !messages.IsArray() {
++		return false
++	}
++	items := messages.Array()
++	if len(items) == 0 || items[len(items)-1].Get("role").String() != "user" {
++		return false
++	}
++
++	content := items[len(items)-1].Get("content")
++	if !content.IsArray() || len(content.Array()) != 1 {
++		return false
++	}
++	part := content.Array()[0]
++	if part.Get("type").String() != "text" {
++		return false
++	}
++	prompt := part.Get("text").String()
++	return strings.HasPrefix(prompt, claudeCodeCompactPreamble) &&
++		strings.Contains(prompt, claudeCodeCompactTask) &&
++		strings.HasSuffix(prompt, claudeCodeCompactReminder)
++}
++
++func codexRawJSONArray(items [][]byte) []byte {
++	var buf bytes.Buffer
++	buf.WriteByte('[')
++	for i, item := range items {
++		if i > 0 {
++			buf.WriteByte(',')
++		}
++		buf.Write(item)
++	}
++	buf.WriteByte(']')
++	return buf.Bytes()
++}
++
+ type codexReasoningReplayScope struct {
+ 	modelName  string
+ 	sessionKey string
+@@ -777,6 +958,10 @@ func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, re
+ 	}
+ 	originalPayload := originalPayloadSource
+ 	originalTranslated, body := translateCodexRequestPair(from, to, baseModel, originalPayload, req.Payload, false)
++	body, err = e.bridgePinnedClaudeCodeCompaction(ctx, auth, req, opts, body)
++	if err != nil {
++		return resp, err
++	}
+ 
+ 	body, err = thinking.ApplyThinking(body, req.Model, from.String(), to.String(), e.Identifier())
+ 	if err != nil {
+@@ -1063,6 +1248,10 @@ func (e *CodexExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Au
+ 	}
+ 	originalPayload := originalPayloadSource
+ 	originalTranslated, body := translateCodexRequestPair(from, to, baseModel, originalPayload, req.Payload, true)
++	body, err = e.bridgePinnedClaudeCodeCompaction(ctx, auth, req, opts, body)
++	if err != nil {
++		return nil, err
++	}
+ 
+ 	body, err = thinking.ApplyThinking(body, req.Model, from.String(), to.String(), e.Identifier())
+ 	if err != nil {
+diff --git a/internal/runtime/executor/codex_executor_claude_compact_bridge_test.go b/internal/runtime/executor/codex_executor_claude_compact_bridge_test.go
+new file mode 100644
+index 0000000..eb85ee3
+--- /dev/null
++++ b/internal/runtime/executor/codex_executor_claude_compact_bridge_test.go
+@@ -0,0 +1,278 @@
++package executor
++
++import (
++	"context"
++	"encoding/json"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
++	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
++	"github.com/tidwall/gjson"
++)
++
++func claudeCodeCompactTestPayload(prompt string) []byte {
++	return []byte(`{
++		"model":"gpt-5.6-sol",
++		"system":"system instructions",
++		"messages":[
++			{"role":"user","content":"old user turn"},
++			{"role":"assistant","content":"old assistant turn"},
++			{"role":"user","content":[{"type":"text","text":` + string(mustJSONMarshalForTest(prompt)) + `}]}
++		],
++		"max_tokens":32000
++	}`)
++}
++
++func mustJSONMarshalForTest(value string) []byte {
++	quoted, err := json.Marshal(value)
++	if err != nil {
++		panic(err)
++	}
++	return quoted
++}
++
++func pinnedClaudeCodeCompactTestHeaders() http.Header {
++	return http.Header{"User-Agent": []string{"claude-cli/2.1.207 (external, cli)"}}
++}
++
++func validClaudeCodeCompactTestPrompt() string {
++	return claudeCodeCompactPreamble + "\n\n" +
++		claudeCodeCompactTask + " of the conversation so far.\n\n" +
++		claudeCodeCompactReminder
++}
++
++func TestCodexExecutorBridgesPinnedClaudeCodeCompaction(t *testing.T) {
++	compactPrompt := validClaudeCodeCompactTestPrompt()
++	requestPayload := claudeCodeCompactTestPayload(compactPrompt)
++
++	var mu sync.Mutex
++	var paths []string
++	var compactBody []byte
++	var responseBody []byte
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		body, errRead := io.ReadAll(r.Body)
++		if errRead != nil {
++			t.Errorf("read request body: %v", errRead)
++			return
++		}
++		mu.Lock()
++		paths = append(paths, r.URL.Path)
++		switch r.URL.Path {
++		case "/responses/compact":
++			compactBody = body
++		case "/responses":
++			responseBody = body
++		}
++		mu.Unlock()
++
++		switch r.URL.Path {
++		case "/responses/compact":
++			w.Header().Set("Content-Type", "application/json")
++			_, _ = w.Write([]byte(`{"id":"cmp_1","object":"response.compaction","output":[{"type":"message","role":"user","content":[{"type":"input_text","text":"retained user context"}]},{"type":"compaction_summary","encrypted_content":"opaque-compacted-history"}],"usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}`))
++		case "/responses":
++			w.Header().Set("Content-Type", "text/event-stream")
++			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"gpt-5.6-sol\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ordinary summary text\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":20,\"output_tokens\":3,\"total_tokens\":23}}}\n\n"))
++		default:
++			http.Error(w, "unexpected path", http.StatusNotFound)
++		}
++	}))
++	defer server.Close()
++
++	cfg := &config.Config{}
++	cfg.DisableImageGeneration = config.DisableImageGenerationAll
++	cfg.Payload.Override = []config.PayloadRule{{
++		Models: []config.PayloadModelRule{{
++			Name:         "gpt-5.6-sol",
++			Protocol:     "openai-response",
++			FromProtocol: "responses",
++		}},
++		Params: map[string]any{"service_tier": "priority"},
++	}}
++	exec := NewCodexExecutor(cfg)
++	auth := &cliproxyauth.Auth{Attributes: map[string]string{"base_url": server.URL, "api_key": "test"}}
++	resp, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++		Model:   "gpt-5.6-sol",
++		Payload: requestPayload,
++	}, cliproxyexecutor.Options{
++		SourceFormat: sdktranslator.FormatClaude,
++		Headers:      pinnedClaudeCodeCompactTestHeaders(),
++	})
++	if err != nil {
++		t.Fatalf("Execute error: %v", err)
++	}
++
++	mu.Lock()
++	gotPaths := append([]string(nil), paths...)
++	gotCompactBody := append([]byte(nil), compactBody...)
++	gotResponseBody := append([]byte(nil), responseBody...)
++	mu.Unlock()
++
++	if strings.Join(gotPaths, ",") != "/responses/compact,/responses" {
++		t.Fatalf("request paths = %v, want compact then normal response", gotPaths)
++	}
++	compactInput := gjson.GetBytes(gotCompactBody, "input").Array()
++	if len(compactInput) != 3 {
++		t.Fatalf("compact input count = %d, want system + two history turns; body=%s", len(compactInput), gotCompactBody)
++	}
++	for _, item := range compactInput {
++		if item.Get("type").String() == "compaction_trigger" {
++			t.Fatalf("v1 compact request must not contain compaction_trigger: %s", gotCompactBody)
++		}
++	}
++	if strings.Contains(string(gotCompactBody), claudeCodeCompactTask) {
++		t.Fatalf("summary prompt leaked into native compact request: %s", gotCompactBody)
++	}
++	for _, field := range []string{"store", "include", "tool_choice", "stream"} {
++		if gjson.GetBytes(gotCompactBody, field).Exists() {
++			t.Fatalf("unsupported compact field %q leaked into request: %s", field, gotCompactBody)
++		}
++	}
++	if got := gjson.GetBytes(gotCompactBody, "service_tier").String(); got != "priority" {
++		t.Fatalf("compact service_tier = %q, want priority; body=%s", got, gotCompactBody)
++	}
++
++	responseInput := gjson.GetBytes(gotResponseBody, "input").Array()
++	if len(responseInput) != 3 {
++		t.Fatalf("summary response input count = %d, want retained user context + compaction + summary request; body=%s", len(responseInput), gotResponseBody)
++	}
++	if got := responseInput[0].Get("type").String(); got != "message" {
++		t.Fatalf("summary response input[0].type = %q, want retained message; body=%s", got, gotResponseBody)
++	}
++	if got := responseInput[1].Get("type").String(); got != "compaction_summary" {
++		t.Fatalf("summary response input[1].type = %q, want compaction_summary; body=%s", got, gotResponseBody)
++	}
++	if got := responseInput[1].Get("encrypted_content").String(); got != "opaque-compacted-history" {
++		t.Fatalf("summary response compacted content = %q", got)
++	}
++	if !strings.Contains(responseInput[2].Raw, claudeCodeCompactTask) {
++		t.Fatalf("summary response lost Claude summary request: %s", gotResponseBody)
++	}
++	if strings.Contains(string(gotResponseBody), "old user turn") {
++		t.Fatalf("uncompacted history leaked into summary response request: %s", gotResponseBody)
++	}
++	if got := gjson.GetBytes(resp.Payload, "content.0.text").String(); got != "ordinary summary text" {
++		t.Fatalf("Claude response text = %q, want ordinary summary text; payload=%s", got, resp.Payload)
++	}
++}
++
++func TestPinnedClaudeCodeCompactionDetectionIsNarrow(t *testing.T) {
++	compactPrompt := validClaudeCodeCompactTestPrompt()
++	compactPayload := claudeCodeCompactTestPayload(compactPrompt)
++	ordinaryPayload := claudeCodeCompactTestPayload("please summarize this conversation")
++	missingReminderPayload := claudeCodeCompactTestPayload(claudeCodeCompactPreamble + "\n" + claudeCodeCompactTask)
++	extraPartPayload := []byte(strings.Replace(
++		string(compactPayload),
++		`{"type":"text","text":`+string(mustJSONMarshalForTest(compactPrompt))+`}`,
++		`{"type":"text","text":`+string(mustJSONMarshalForTest(compactPrompt))+`},{"type":"text","text":"extra"}`,
++		1,
++	))
++
++	tests := []struct {
++		name    string
++		format  sdktranslator.Format
++		headers http.Header
++		payload []byte
++		want    bool
++	}{
++		{name: "pinned compaction", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: compactPayload, want: true},
++		{name: "different Claude Code version", format: sdktranslator.FormatClaude, headers: http.Header{"User-Agent": []string{"claude-cli/2.1.208 (external, cli)"}}, payload: compactPayload},
++		{name: "ordinary pinned request", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: ordinaryPayload},
++		{name: "missing exact reminder", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: missingReminderPayload},
++		{name: "extra text part", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: extraPartPayload},
++		{name: "direct Responses request", format: sdktranslator.FormatOpenAIResponse, headers: pinnedClaudeCodeCompactTestHeaders(), payload: compactPayload},
++		{name: "missing user agent", format: sdktranslator.FormatClaude, payload: compactPayload},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := isPinnedClaudeCodeCompactionRequest(tc.format, tc.headers, tc.payload); got != tc.want {
++				t.Fatalf("detected = %v, want %v", got, tc.want)
++			}
++		})
++	}
++}
++
++func TestCodexExecutorClaudeCompactionBridgeAcceptsOutputAliases(t *testing.T) {
++	payload := claudeCodeCompactTestPayload(validClaudeCodeCompactTestPrompt())
++	translated := sdktranslator.TranslateRequest(sdktranslator.FormatClaude, sdktranslator.FormatCodex, "gpt-5.6-sol", payload, false)
++
++	for _, outputType := range []string{"compaction", "compaction_summary"} {
++		t.Run(outputType, func(t *testing.T) {
++			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if r.URL.Path != "/responses/compact" {
++					http.Error(w, "unexpected path", http.StatusNotFound)
++					return
++				}
++				w.Header().Set("Content-Type", "application/json")
++				_, _ = w.Write([]byte(`{"id":"cmp_1","object":"response.compaction","output":[{"type":"` + outputType + `","encrypted_content":"opaque"}]}`))
++			}))
++			defer server.Close()
++
++			exec := NewCodexExecutor(&config.Config{})
++			auth := &cliproxyauth.Auth{Attributes: map[string]string{"base_url": server.URL, "api_key": "test"}}
++			bridged, err := exec.bridgePinnedClaudeCodeCompaction(context.Background(), auth, cliproxyexecutor.Request{
++				Model:   "gpt-5.6-sol",
++				Payload: payload,
++			}, cliproxyexecutor.Options{
++				SourceFormat: sdktranslator.FormatClaude,
++				Headers:      pinnedClaudeCodeCompactTestHeaders(),
++			}, translated)
++			if err != nil {
++				t.Fatalf("bridge error: %v", err)
++			}
++			input := gjson.GetBytes(bridged, "input").Array()
++			if len(input) != 2 {
++				t.Fatalf("bridged input count = %d, want compact output + summary request; body=%s", len(input), bridged)
++			}
++			if got := input[0].Get("type").String(); got != outputType {
++				t.Fatalf("bridged output type = %q, want %q; body=%s", got, outputType, bridged)
++			}
++		})
++	}
++}
++
++func TestCodexExecutorLeavesOrdinaryPinnedClaudeRequestUntouched(t *testing.T) {
++	payload := claudeCodeCompactTestPayload("please summarize this conversation")
++	var paths []string
++	var upstreamBody []byte
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		paths = append(paths, r.URL.Path)
++		body, _ := io.ReadAll(r.Body)
++		upstreamBody = body
++		if r.URL.Path != "/responses" {
++			http.Error(w, "ordinary request reached compact endpoint", http.StatusBadRequest)
++			return
++		}
++		w.Header().Set("Content-Type", "text/event-stream")
++		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"gpt-5.6-sol\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":20,\"output_tokens\":1,\"total_tokens\":21}}}\n\n"))
++	}))
++	defer server.Close()
++
++	cfg := &config.Config{}
++	cfg.DisableImageGeneration = config.DisableImageGenerationAll
++	exec := NewCodexExecutor(cfg)
++	auth := &cliproxyauth.Auth{Attributes: map[string]string{"base_url": server.URL, "api_key": "test"}}
++	_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++		Model:   "gpt-5.6-sol",
++		Payload: payload,
++	}, cliproxyexecutor.Options{
++		SourceFormat: sdktranslator.FormatClaude,
++		Headers:      pinnedClaudeCodeCompactTestHeaders(),
++	})
++	if err != nil {
++		t.Fatalf("Execute error: %v", err)
++	}
++	if strings.Join(paths, ",") != "/responses" {
++		t.Fatalf("ordinary request paths = %v, want only /responses", paths)
++	}
++	if !strings.Contains(string(upstreamBody), "old user turn") || !strings.Contains(string(upstreamBody), "please summarize this conversation") {
++		t.Fatalf("ordinary request history was rewritten: %s", upstreamBody)
++	}
++}
 diff --git a/internal/runtime/executor/xai_executor.go b/internal/runtime/executor/xai_executor.go
-index 3df00ad..d132999 100644
+index 3df00ad..1977153 100644
 --- a/internal/runtime/executor/xai_executor.go
 +++ b/internal/runtime/executor/xai_executor.go
-@@ -1060,7 +1060,8 @@ func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Reque
+@@ -85,6 +85,40 @@ func (e *XAIExecutor) Identifier() string {
+ 	return "xai"
+ }
+ 
++func (e *XAIExecutor) bridgePinnedClaudeCodeCompaction(
++	ctx context.Context,
++	auth *cliproxyauth.Auth,
++	req cliproxyexecutor.Request,
++	opts cliproxyexecutor.Options,
++	body []byte,
++) ([]byte, error) {
++	bridged, err := bridgePinnedClaudeCodeCompaction(ctx, auth, req, opts, body, "xai executor", xaiCompactRequestBody, e.executeCompact)
++	if err == nil {
++		return bridged, nil
++	}
++	// The ordinary Grok path can still satisfy Claude's plaintext summary
++	// request directly. Do not wedge the session if the public native compact
++	// endpoint is unavailable or returns an unusable opaque item.
++	log.Warnf("xai executor: Claude Code native compaction unavailable; falling back to plaintext summary: %v", err)
++	return body, nil
++}
++
++func xaiCompactRequestBody(body []byte, inputItems [][]byte) ([]byte, error) {
++	compactBody := []byte(`{"input":[]}`)
++	if model := gjson.GetBytes(body, "model"); model.Exists() {
++		var errSet error
++		compactBody, errSet = sjson.SetRawBytes(compactBody, "model", []byte(model.Raw))
++		if errSet != nil {
++			return nil, fmt.Errorf("xai executor: copy model into Claude Code compact payload: %w", errSet)
++		}
++	}
++	compactBody, errSet := sjson.SetRawBytes(compactBody, "input", codexRawJSONArray(inputItems))
++	if errSet != nil {
++		return nil, fmt.Errorf("xai executor: build Claude Code compact payload: %w", errSet)
++	}
++	return compactBody, nil
++}
++
+ // PrepareRequest injects xAI credentials into the outgoing HTTP request.
+ func (e *XAIExecutor) PrepareRequest(req *http.Request, auth *cliproxyauth.Auth) error {
+ 	if req == nil {
+@@ -137,6 +171,10 @@ func (e *XAIExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
+ 	if err != nil {
+ 		return resp, err
+ 	}
++	prepared.body, err = e.bridgePinnedClaudeCodeCompaction(ctx, auth, req, opts, prepared.body)
++	if err != nil {
++		return resp, err
++	}
+ 
+ 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
+ 	defer reporter.TrackFailure(ctx, &err)
+@@ -148,6 +186,7 @@ func (e *XAIExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req
+ 		return resp, err
+ 	}
+ 	applyXAIChatHeaders(httpReq, auth, token, true, prepared.sessionID)
++	applyXAIChatModelOverride(httpReq, auth, prepared.baseModel)
+ 	e.recordXAIRequest(ctx, auth, url, httpReq.Header.Clone(), prepared.body)
+ 
+ 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
+@@ -220,16 +259,23 @@ func (e *XAIExecutor) executeCompact(ctx context.Context, auth *cliproxyauth.Aut
+ 
+ func (e *XAIExecutor) executeCompactRequest(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (*xaiPreparedRequest, []byte, http.Header, error) {
+ 	token, _ := xaiCreds(auth)
+-	baseURL := xaiChatBaseURL(auth)
++	baseURL := xaiCompactBaseURL(auth)
+ 	logXAIResolvedBaseURL(ctx, baseURL)
+ 
+ 	prepared, err := e.prepareResponsesRequestTo(ctx, req, opts, false, sdktranslator.FormatOpenAIResponse)
+ 	if err != nil {
+ 		return nil, nil, nil, err
+ 	}
+-	prepared.body, _ = sjson.DeleteBytes(prepared.body, "stream")
+-	prepared.body, _ = sjson.DeleteBytes(prepared.body, "tools")
+ 	prepared.body = xaiRemoveInputItemsByType(prepared.body, "compaction_trigger")
++	input := gjson.GetBytes(prepared.body, "input")
++	compactItems := make([][]byte, 0, len(input.Array()))
++	for _, item := range input.Array() {
++		compactItems = append(compactItems, []byte(item.Raw))
++	}
++	prepared.body, err = xaiCompactRequestBody(prepared.body, compactItems)
++	if err != nil {
++		return nil, nil, nil, err
++	}
+ 
+ 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
+ 	defer reporter.TrackFailure(ctx, &err)
+@@ -240,7 +286,7 @@ func (e *XAIExecutor) executeCompactRequest(ctx context.Context, auth *cliproxya
+ 	if err != nil {
+ 		return nil, nil, nil, err
+ 	}
+-	applyXAIChatHeaders(httpReq, auth, token, false, prepared.sessionID)
++	applyXAIHeaders(httpReq, auth, token, false, prepared.sessionID)
+ 	e.recordXAIRequest(ctx, auth, requestURL, httpReq.Header.Clone(), prepared.body)
+ 
+ 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
+@@ -596,6 +642,10 @@ func (e *XAIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth
+ 	if err != nil {
+ 		return nil, err
+ 	}
++	prepared.body, err = e.bridgePinnedClaudeCodeCompaction(ctx, auth, req, opts, prepared.body)
++	if err != nil {
++		return nil, err
++	}
+ 
+ 	reporter := helps.NewExecutorUsageReporter(ctx, e, prepared.baseModel, auth)
+ 	defer reporter.TrackFailure(ctx, &err)
+@@ -607,6 +657,7 @@ func (e *XAIExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth
+ 		return nil, err
+ 	}
+ 	applyXAIChatHeaders(httpReq, auth, token, true, prepared.sessionID)
++	applyXAIChatModelOverride(httpReq, auth, prepared.baseModel)
+ 	e.recordXAIRequest(ctx, auth, url, httpReq.Header.Clone(), prepared.body)
+ 
+ 	httpClient := helps.NewProxyAwareHTTPClient(ctx, e.cfg, auth, 0)
+@@ -979,6 +1030,19 @@ func xaiChatBaseURL(auth *cliproxyauth.Auth) string {
+ 	return xaiauth.CLIChatProxyBaseURL
+ }
+ 
++// xaiCompactBaseURL routes OAuth CLI compaction through the public xAI API.
++// The CLI chat proxy accepts ordinary Responses calls but does not expose the
++// native compact endpoint for its friendly model IDs. OAuth tokens include the
++// api:access scope, so the compact leg can use the public endpoint while the
++// resulting opaque item is replayed through the normal CLI chat proxy path.
++func xaiCompactBaseURL(auth *cliproxyauth.Auth) string {
++	baseURL := xaiChatBaseURL(auth)
++	if xaiIsCLIChatProxyBaseURL(baseURL) {
++		return xaiauth.DefaultAPIBaseURL
++	}
++	return baseURL
++}
++
+ func xaiNormalizeBaseURL(baseURL string) string {
+ 	return strings.TrimRight(strings.TrimSpace(baseURL), "/")
+ }
+@@ -1056,11 +1120,24 @@ func applyXAIChatHeaders(r *http.Request, auth *cliproxyauth.Auth, token string,
+ 	applyXAICustomHeaders(r, auth)
+ }
+ 
++// applyXAIChatModelOverride selects the inference cluster used by the Grok CLI
++// chat proxy. The proxy routes on this header rather than the JSON model field;
++// omitting it silently selects the default Grok Build cluster.
++func applyXAIChatModelOverride(r *http.Request, auth *cliproxyauth.Auth, model string) {
++	if r == nil || xaiUsingAPI(auth) || !xaiIsCLIChatProxyBaseURL(xaiChatBaseURL(auth)) {
++		return
++	}
++	if model = strings.TrimSpace(model); model != "" {
++		r.Header.Set("x-grok-model-override", model)
++	}
++}
++
+ func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Request, opts cliproxyexecutor.Options, baseModel string) (string, error) {
  	if sessionID := xaiExecutionSessionID(req, opts); sessionID != "" {
  		return sessionID, nil
  	}
@@ -46,7 +713,7 @@ index 3df00ad..d132999 100644
  		return "", nil
  	}
  	cached, ok, errCache := helps.ClaudeCodePromptCache(ctx, req.Model, req.Payload, opts.Headers)
-@@ -1070,6 +1071,9 @@ func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Reque
+@@ -1070,6 +1147,9 @@ func xaiResolveComposerSessionID(ctx context.Context, req cliproxyexecutor.Reque
  	if ok {
  		return cached.ID, nil
  	}
@@ -56,6 +723,324 @@ index 3df00ad..d132999 100644
  	return uuid.NewString(), nil
  }
  
+diff --git a/internal/runtime/executor/xai_executor_claude_compact_bridge_test.go b/internal/runtime/executor/xai_executor_claude_compact_bridge_test.go
+new file mode 100644
+index 0000000..eaa7bc6
+--- /dev/null
++++ b/internal/runtime/executor/xai_executor_claude_compact_bridge_test.go
+@@ -0,0 +1,312 @@
++package executor
++
++import (
++	"context"
++	"io"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"sync"
++	"testing"
++
++	"github.com/router-for-me/CLIProxyAPI/v7/internal/config"
++	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/auth"
++	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v7/sdk/cliproxy/executor"
++	sdktranslator "github.com/router-for-me/CLIProxyAPI/v7/sdk/translator"
++	"github.com/tidwall/gjson"
++)
++
++func TestXAIExecutorBridgesPinnedClaudeCodeCompaction(t *testing.T) {
++	compactPrompt := validClaudeCodeCompactTestPrompt()
++	requestPayload := []byte(strings.Replace(
++		string(claudeCodeCompactTestPayload(compactPrompt)),
++		"gpt-5.6-sol",
++		"grok-4.5",
++		1,
++	))
++
++	var mu sync.Mutex
++	var paths []string
++	var compactBody []byte
++	var responseBody []byte
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		body, errRead := io.ReadAll(r.Body)
++		if errRead != nil {
++			t.Errorf("read request body: %v", errRead)
++			return
++		}
++		mu.Lock()
++		paths = append(paths, r.URL.Path)
++		switch r.URL.Path {
++		case "/responses/compact":
++			compactBody = body
++		case "/responses":
++			responseBody = body
++		}
++		mu.Unlock()
++
++		switch r.URL.Path {
++		case "/responses/compact":
++			w.Header().Set("Content-Type", "application/json")
++			_, _ = w.Write([]byte(`{"id":"cmp_xai_1","object":"response.compaction","output":[{"type":"message","role":"user","content":[{"type":"input_text","text":"retained Grok context"}]},{"type":"compaction","encrypted_content":"opaque-grok-history"}],"usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110}}`))
++		case "/responses":
++			w.Header().Set("Content-Type", "text/event-stream")
++			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_xai_1\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"grok-4.5\",\"output\":[{\"id\":\"msg_xai_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ordinary Grok summary text\",\"annotations\":[]}]}],\"usage\":{\"input_tokens\":20,\"output_tokens\":3,\"total_tokens\":23}}}\n\n"))
++		default:
++			http.Error(w, "unexpected path", http.StatusNotFound)
++		}
++	}))
++	defer server.Close()
++
++	cfg := &config.Config{}
++	cfg.Payload.Override = []config.PayloadRule{{
++		Models: []config.PayloadModelRule{{
++			Name:         "grok-4.5",
++			Protocol:     "openai-response",
++			FromProtocol: "responses",
++		}},
++		Params: map[string]any{"reasoning": map[string]any{"effort": "high"}},
++	}}
++	exec := NewXAIExecutor(cfg)
++	auth := &cliproxyauth.Auth{
++		Provider: "xai",
++		Attributes: map[string]string{
++			"base_url": server.URL,
++			"api_key":  "test",
++		},
++	}
++	resp, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++		Model:   "grok-4.5",
++		Payload: requestPayload,
++	}, cliproxyexecutor.Options{
++		SourceFormat: sdktranslator.FormatClaude,
++		Headers:      pinnedClaudeCodeCompactTestHeaders(),
++	})
++	if err != nil {
++		t.Fatalf("Execute error: %v", err)
++	}
++
++	mu.Lock()
++	gotPaths := append([]string(nil), paths...)
++	gotCompactBody := append([]byte(nil), compactBody...)
++	gotResponseBody := append([]byte(nil), responseBody...)
++	mu.Unlock()
++
++	if strings.Join(gotPaths, ",") != "/responses/compact,/responses" {
++		t.Fatalf("request paths = %v, want compact then normal response", gotPaths)
++	}
++	compactInput := gjson.GetBytes(gotCompactBody, "input").Array()
++	if len(compactInput) != 3 {
++		t.Fatalf("compact input count = %d, want system + two history turns; body=%s", len(compactInput), gotCompactBody)
++	}
++	if strings.Contains(string(gotCompactBody), claudeCodeCompactTask) {
++		t.Fatalf("summary prompt leaked into native compact request: %s", gotCompactBody)
++	}
++	if gjson.GetBytes(gotCompactBody, "stream").Exists() {
++		t.Fatalf("stream leaked into native compact request: %s", gotCompactBody)
++	}
++	if got := gjson.GetBytes(gotCompactBody, "model").String(); got != "grok-4.5" {
++		t.Fatalf("compact model = %q, want grok-4.5; body=%s", got, gotCompactBody)
++	}
++	if fields := gjson.ParseBytes(gotCompactBody).Map(); len(fields) != 2 {
++		t.Fatalf("xAI compact body fields = %v, want only model and input; body=%s", fields, gotCompactBody)
++	}
++
++	responseInput := gjson.GetBytes(gotResponseBody, "input").Array()
++	if len(responseInput) != 3 {
++		t.Fatalf("summary response input count = %d, want retained context + compaction + summary request; body=%s", len(responseInput), gotResponseBody)
++	}
++	if got := responseInput[0].Get("type").String(); got != "message" {
++		t.Fatalf("summary response input[0].type = %q, want retained message; body=%s", got, gotResponseBody)
++	}
++	if got := responseInput[1].Get("type").String(); got != "compaction" {
++		t.Fatalf("summary response input[1].type = %q, want compaction; body=%s", got, gotResponseBody)
++	}
++	if got := responseInput[1].Get("encrypted_content").String(); got != "opaque-grok-history" {
++		t.Fatalf("summary response compacted content = %q", got)
++	}
++	if !strings.Contains(responseInput[2].Raw, claudeCodeCompactTask) {
++		t.Fatalf("summary response lost Claude summary request: %s", gotResponseBody)
++	}
++	if strings.Contains(string(gotResponseBody), "old user turn") {
++		t.Fatalf("uncompacted history leaked into summary response request: %s", gotResponseBody)
++	}
++	if got := gjson.GetBytes(resp.Payload, "content.0.text").String(); got != "ordinary Grok summary text" {
++		t.Fatalf("Claude response text = %q, want ordinary Grok summary text; payload=%s", got, resp.Payload)
++	}
++}
++
++func TestApplyXAIChatModelOverrideForOAuthCLIProxy(t *testing.T) {
++	req := httptest.NewRequest(http.MethodPost, "https://cli-chat-proxy.grok.com/v1/responses/compact", nil)
++	auth := &cliproxyauth.Auth{
++		Provider:   "xai",
++		Attributes: map[string]string{"auth_kind": "oauth"},
++	}
++	applyXAIChatModelOverride(req, auth, "grok-4.5")
++	if got := req.Header.Get("x-grok-model-override"); got != "grok-4.5" {
++		t.Fatalf("x-grok-model-override = %q, want grok-4.5", got)
++	}
++
++	apiReq := httptest.NewRequest(http.MethodPost, "https://api.x.ai/v1/responses/compact", nil)
++	apiAuth := &cliproxyauth.Auth{Provider: "xai", Attributes: map[string]string{"using_api": "true"}}
++	applyXAIChatModelOverride(apiReq, apiAuth, "grok-4.5")
++	if got := apiReq.Header.Get("x-grok-model-override"); got != "" {
++		t.Fatalf("official API x-grok-model-override = %q, want empty", got)
++	}
++}
++
++func TestXAICompactBaseURLRoutesOAuthCLIToPublicAPI(t *testing.T) {
++	tests := []struct {
++		name string
++		auth *cliproxyauth.Auth
++		want string
++	}{
++		{
++			name: "OAuth default uses public API for compact",
++			auth: &cliproxyauth.Auth{Provider: "xai", Attributes: map[string]string{"auth_kind": "oauth"}},
++			want: "https://api.x.ai/v1",
++		},
++		{
++			name: "OAuth default API metadata still uses public API for compact",
++			auth: &cliproxyauth.Auth{
++				Provider:   "xai",
++				Attributes: map[string]string{"auth_kind": "oauth"},
++				Metadata:   map[string]any{"base_url": "https://api.x.ai/v1"},
++			},
++			want: "https://api.x.ai/v1",
++		},
++		{
++			name: "explicit custom OAuth endpoint is preserved",
++			auth: &cliproxyauth.Auth{
++				Provider: "xai",
++				Attributes: map[string]string{
++					"auth_kind": "oauth",
++					"base_url":  "https://xai.example.test/v1",
++				},
++			},
++			want: "https://xai.example.test/v1",
++		},
++		{
++			name: "API key default stays on public API",
++			auth: &cliproxyauth.Auth{Provider: "xai", Attributes: map[string]string{"api_key": "test"}},
++			want: "https://api.x.ai/v1",
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := xaiCompactBaseURL(tc.auth); got != tc.want {
++				t.Fatalf("xaiCompactBaseURL() = %q, want %q", got, tc.want)
++			}
++		})
++	}
++}
++
++func TestXAIExecutorLeavesOrdinaryPinnedClaudeRequestUntouched(t *testing.T) {
++	payload := []byte(strings.Replace(
++		string(claudeCodeCompactTestPayload("please summarize this conversation")),
++		"gpt-5.6-sol",
++		"grok-4.5",
++		1,
++	))
++	var paths []string
++	var upstreamBody []byte
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		paths = append(paths, r.URL.Path)
++		upstreamBody, _ = io.ReadAll(r.Body)
++		if r.URL.Path != "/responses" {
++			http.Error(w, "ordinary request reached compact endpoint", http.StatusBadRequest)
++			return
++		}
++		w.Header().Set("Content-Type", "text/event-stream")
++		_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_xai_1\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"grok-4.5\",\"output\":[{\"id\":\"msg_xai_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\",\"annotations\":[]}]}]}}\n\n"))
++	}))
++	defer server.Close()
++
++	exec := NewXAIExecutor(&config.Config{})
++	auth := &cliproxyauth.Auth{Provider: "xai", Attributes: map[string]string{"base_url": server.URL, "api_key": "test"}}
++	_, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++		Model:   "grok-4.5",
++		Payload: payload,
++	}, cliproxyexecutor.Options{
++		SourceFormat: sdktranslator.FormatClaude,
++		Headers:      pinnedClaudeCodeCompactTestHeaders(),
++	})
++	if err != nil {
++		t.Fatalf("Execute error: %v", err)
++	}
++	if strings.Join(paths, ",") != "/responses" {
++		t.Fatalf("ordinary request paths = %v, want only /responses", paths)
++	}
++	if !strings.Contains(string(upstreamBody), "old user turn") || !strings.Contains(string(upstreamBody), "please summarize this conversation") {
++		t.Fatalf("ordinary request history was rewritten: %s", upstreamBody)
++	}
++}
++
++func TestXAIExecutorClaudeCompactionFailureFallsBackToPlaintextSummary(t *testing.T) {
++	payload := []byte(strings.Replace(
++		string(claudeCodeCompactTestPayload(validClaudeCodeCompactTestPrompt())),
++		"gpt-5.6-sol",
++		"grok-4.5",
++		1,
++	))
++	var mu sync.Mutex
++	var paths []string
++	var responseBody []byte
++	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		body, errRead := io.ReadAll(r.Body)
++		if errRead != nil {
++			t.Errorf("read request body: %v", errRead)
++			return
++		}
++		mu.Lock()
++		paths = append(paths, r.URL.Path)
++		if r.URL.Path == "/responses" {
++			responseBody = body
++		}
++		mu.Unlock()
++
++		switch r.URL.Path {
++		case "/responses/compact":
++			w.Header().Set("Content-Type", "application/json")
++			w.WriteHeader(http.StatusServiceUnavailable)
++			_, _ = w.Write([]byte(`{"error":{"message":"native compact unavailable"}}`))
++		case "/responses":
++			w.Header().Set("Content-Type", "text/event-stream")
++			_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_xai_fallback\",\"object\":\"response\",\"created_at\":0,\"status\":\"completed\",\"model\":\"grok-4.5\",\"output\":[{\"id\":\"msg_xai_fallback\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"fallback plaintext summary\",\"annotations\":[]}]}]}}\n\n"))
++		default:
++			http.Error(w, "unexpected path", http.StatusNotFound)
++		}
++	}))
++	defer server.Close()
++
++	exec := NewXAIExecutor(&config.Config{})
++	auth := &cliproxyauth.Auth{Provider: "xai", Attributes: map[string]string{"base_url": server.URL, "api_key": "test"}}
++	resp, err := exec.Execute(context.Background(), auth, cliproxyexecutor.Request{
++		Model:   "grok-4.5",
++		Payload: payload,
++	}, cliproxyexecutor.Options{
++		SourceFormat: sdktranslator.FormatClaude,
++		Headers:      pinnedClaudeCodeCompactTestHeaders(),
++	})
++	if err != nil {
++		t.Fatalf("Execute error: %v", err)
++	}
++
++	mu.Lock()
++	gotPaths := append([]string(nil), paths...)
++	gotResponseBody := append([]byte(nil), responseBody...)
++	mu.Unlock()
++	if strings.Join(gotPaths, ",") != "/responses/compact,/responses" {
++		t.Fatalf("request paths = %v, want failed compact then normal response", gotPaths)
++	}
++	if !strings.Contains(string(gotResponseBody), "old user turn") || !strings.Contains(string(gotResponseBody), claudeCodeCompactTask) {
++		t.Fatalf("fallback response did not preserve original history and summary request: %s", gotResponseBody)
++	}
++	if gjson.GetBytes(gotResponseBody, "input.#(type==\"compaction\")").Exists() || gjson.GetBytes(gotResponseBody, "input.#(type==\"compaction_summary\")").Exists() {
++		t.Fatalf("fallback response unexpectedly contains native compact output: %s", gotResponseBody)
++	}
++	if got := gjson.GetBytes(resp.Payload, "content.0.text").String(); got != "fallback plaintext summary" {
++		t.Fatalf("Claude response text = %q, want fallback plaintext summary; payload=%s", got, resp.Payload)
++	}
++}
 diff --git a/internal/runtime/executor/xai_executor_test.go b/internal/runtime/executor/xai_executor_test.go
 index 99b4610..2412a2b 100644
 --- a/internal/runtime/executor/xai_executor_test.go
@@ -120,10 +1105,10 @@ index e9bdd60..26f94a2 100644
  	}
  	sortClaudeModelsByDisplayName(models)
 diff --git a/sdk/api/handlers/claude/code_handlers_model_test.go b/sdk/api/handlers/claude/code_handlers_model_test.go
-index 1dc77d1..8d18df3 100644
+index 1dc77d1..3ab080c 100644
 --- a/sdk/api/handlers/claude/code_handlers_model_test.go
 +++ b/sdk/api/handlers/claude/code_handlers_model_test.go
-@@ -64,6 +64,126 @@ func TestClaudeModelsResponseUsesConfiguredDisplayName(t *testing.T) {
+@@ -64,6 +64,170 @@ func TestClaudeModelsResponseUsesConfiguredDisplayName(t *testing.T) {
  	t.Fatalf("model %q not found in response", modelID)
  }
  
@@ -191,10 +1176,11 @@ index 1dc77d1..8d18df3 100644
 +
 +	var response struct {
 +		Data []struct {
-+			ID             string `json:"id"`
-+			MaxInputTokens int    `json:"max_input_tokens"`
-+			MaxTokens      int    `json:"max_tokens"`
-+			DefaultEffort  string `json:"default_effort"`
++			ID                string `json:"id"`
++			MaxInputTokens    int    `json:"max_input_tokens"`
++			MaxTokens         int    `json:"max_tokens"`
++			DefaultEffort     string `json:"default_effort"`
++			AutoCompactWindow int    `json:"auto_compact_window"`
 +		} `json:"data"`
 +	}
 +	if errUnmarshal := json.Unmarshal(recorder.Body.Bytes(), &response); errUnmarshal != nil {
@@ -207,12 +1193,55 @@ index 1dc77d1..8d18df3 100644
 +		if model.MaxInputTokens != 372000 || model.MaxTokens != 128000 {
 +			t.Fatalf("limits = (%d, %d), want (372000, 128000)", model.MaxInputTokens, model.MaxTokens)
 +		}
++		if model.AutoCompactWindow != 367800 {
++			t.Fatalf("auto_compact_window = %d, want 367800", model.AutoCompactWindow)
++		}
 +		if model.DefaultEffort != "medium" {
 +			t.Fatalf("default_effort = %q, want medium", model.DefaultEffort)
 +		}
 +		return
 +	}
 +	t.Fatalf("model %q not found in response: %s", modelID, recorder.Body.String())
++}
++
++func TestClaudeModelsResponseIncludesGrokAutoCompactWindow(t *testing.T) {
++	const clientID = "claude-grok-runtime-metadata-catalog-test"
++	const modelID = "grok-4.5"
++	registryRef := registry.GetGlobalRegistry()
++	registryRef.RegisterClient(clientID, "xai", []*registry.ModelInfo{{
++		ID:                  modelID,
++		Object:              "model",
++		OwnedBy:             "xai",
++		DisplayName:         "Grok 4.5",
++		ContextLength:       500000,
++		MaxCompletionTokens: 65536,
++		Thinking: &registry.ThinkingSupport{
++			Levels: []string{"low", "medium", "high"},
++		},
++	}})
++	t.Cleanup(func() {
++		registryRef.UnregisterClient(clientID)
++	})
++
++	recorder := httptest.NewRecorder()
++	ctx, _ := gin.CreateTestContext(recorder)
++	ctx.Request = httptest.NewRequest("GET", "/v1/models?limit=1000", nil)
++	ctx.Request.Header.Set("X-CLIProxyAPI-Raw-Model-IDs", "true")
++	NewClaudeCodeAPIHandler(&handlers.BaseAPIHandler{}).ClaudeModels(ctx)
++
++	model := gjson.Get(recorder.Body.String(), `data.#(id=="grok-4.5")`)
++	if !model.Exists() {
++		t.Fatalf("model %q not found in response: %s", modelID, recorder.Body.String())
++	}
++	if got := model.Get("max_input_tokens").Int(); got != 500000 {
++		t.Fatalf("max_input_tokens = %d, want 500000", got)
++	}
++	if got := model.Get("auto_compact_window").Int(); got != 433000 {
++		t.Fatalf("auto_compact_window = %d, want 433000", got)
++	}
++	if got := model.Get("default_effort").String(); got != "high" {
++		t.Fatalf("default_effort = %q, want high", got)
++	}
 +}
 +
 +func TestClaudeModelsResponseEncodesNonClaudeModelByDefault(t *testing.T) {

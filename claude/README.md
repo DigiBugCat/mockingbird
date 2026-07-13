@@ -3,16 +3,30 @@
 Mockingbird patches a local copy of Claude Code's embedded Bun entry module. It
 does not distribute either the official or patched executable.
 
+The repository and its releases contain only source patch machinery. The
+installer consumes the user's existing official executable, accepts only the
+pinned version/hash below, and writes the patched copy on that machine.
+
 - Native `claude-*` models and the `sonnet`, `opus`, `haiku`, and `fable`
   aliases use Claude Code's original Anthropic URL and stored login.
 - Every other model ID uses `CLAUDE_CODE_CUSTOM_MODEL_BASE_URL` and
   `CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN`.
 - Custom model and capability discovery request raw model IDs, so context,
-  output, and default-effort metadata attach to the actual selected model.
+  output, default-effort, and auto-compaction metadata attach to the actual
+  selected model.
+- GPT models retain their 372k nominal Codex window, use the 353.4k effective
+  budget, and start compaction at Codex's 334.8k watermark. The advertised 128k
+  output value remains a ceiling rather than becoming every request's default.
+- Grok 4.5 retains its 500k context and starts compaction at xAI's 400k
+  model-specific watermark. Its OAuth compact leg uses the official xAI API,
+  then the opaque result is summarized through the Grok Build inference path;
+  failed native compaction falls back to the direct plaintext-summary path.
 - `ANTHROPIC_BASE_URL` is not set; claude.ai connectors and account features
   remain on the first-party path.
 - Agent model fields accept configured raw IDs. Built-in Explore inherits GPT
   and Grok parents while retaining native Claude-family behavior.
+- Main sessions and subagents receive the same compact workload-routing ladder
+  for native Claude, GPT-5.6, and Grok 4.5 models.
 - The trusted local `server:duck-agents` development channel is auto-consented
   only when it is the sole requested development channel.
 
@@ -26,7 +40,7 @@ sha256: 85e7e988a392d859f90802ca21fb26e89d3c9ab527f5ed0b08df3955e34d5c83
 Deterministic patched output:
 
 ```text
-sha256: 0e831e65aae5fb1ad734395ab7f22d8c1e84ce081a344c1f2129ce1cb92865c3
+sha256: b12cc63bfa469d8433f4e3515c48ced036db3507bd88fe2eae70cd1425118ecf
 ```
 
 Rebuild and verify directly:
