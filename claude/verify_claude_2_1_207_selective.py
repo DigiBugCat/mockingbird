@@ -9,7 +9,7 @@ import sys
 import patch_claude_2_1_207 as base
 
 
-EXPECTED = "54f359e29af1f77b5234b14644e349fd8364d08aa61f3174d8a30f7c06d38150"
+EXPECTED = "f450dfdd748816f438d1924580afaed1ac15287c66e7fc10e84d072e608bae28"
 
 
 path = sys.argv[1]
@@ -43,7 +43,8 @@ with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCES
         b"model:E.string()",
         b"auto_compact_window:E.number().optional()",
         b"u=tyc(e)?.auto_compact_window",
-        b"let s=tyc(e);if(s?.max_tokens>=4096)r=s.max_tokens,t=Math.min(t,r)",
+        b'return{window:o,configured:o,source:u?"model-default":"auto"}',
+        b"let s=tyc(e)?.max_tokens;if(s>=4096)r=s,t=Math.min(t,r)",
         b"hn=Dwe(rs.message.usage)||hn",
     ):
         if marker not in source:

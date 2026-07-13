@@ -265,7 +265,7 @@ exec {shlex.quote(str(target))} "$@"
         os.replace(temporary_active, active_link)
 
     # Capability metadata is derived and may contain defaults from the previous
-    # proxy image. A new Claude process will repopulate it from custom.6.
+    # proxy image. A new Claude process will repopulate it from custom.7.
     (home / ".claude" / "cache" / "model-capabilities.json").unlink(missing_ok=True)
 
     print(f"installed={target}")
@@ -351,15 +351,18 @@ def verify_live_catalog() -> None:
         )
         for item in data.get("data", [])
     }
-    expected = {
-        "gpt-5.6-luna": (372000, 128000, "medium", 367800),
-        "gpt-5.6-sol": (372000, 128000, "medium", 367800),
-        "gpt-5.6-terra": (372000, 128000, "medium", 367800),
-        "grok-4.5": (500000, 65536, "high", 433000),
-    }
-    if actual != expected:
+    expected_ids = {"gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "grok-4.5"}
+    if set(actual) != expected_ids:
         raise ValueError(f"unexpected live custom-model catalog: {actual!r}")
-    print("live_catalog=ok (four exact models; no provider requests made)")
+    for model_id in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"):
+        max_input, max_output, default_effort, auto_compact = actual[model_id]
+        if max_input not in (272000, 372000):
+            raise ValueError(f"unexpected {model_id} context limit: {max_input!r}")
+        if (max_output, default_effort, auto_compact) != (128000, "medium", max_input - 4200):
+            raise ValueError(f"unexpected {model_id} runtime metadata: {actual[model_id]!r}")
+    if actual["grok-4.5"] != (500000, 65536, "high", 433000):
+        raise ValueError(f"unexpected grok-4.5 runtime metadata: {actual['grok-4.5']!r}")
+    print("live_catalog=ok (provider context detected; four exact models; no inference requests made)")
 
 
 def status() -> None:
