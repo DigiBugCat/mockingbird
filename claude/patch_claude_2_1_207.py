@@ -28,7 +28,7 @@ PATCHES = (
     ),
     (
         b"Optional model override for this agent.",
-        b"Agent model ID.",
+        b"Model ID.",
     ),
     (
         b'The /agents wizard has been removed.\n\nAsk Claude to create or update subagents for you (e.g. "create a code-reviewer subagent that ..."),\nor edit the files directly:\n  \\u2022 .claude/agents/       (this project)\n  \\u2022 ~/.claude/agents/     (all projects)\n\nDocs: ${"https://code.claude.com/docs/en/sub-agents"}',
@@ -65,6 +65,10 @@ PATCHES = (
     (
         b"let s=tyc(e);if(s?.max_tokens&&s.max_tokens>=4096)r=s.max_tokens,t=Math.min(t,r)",
         b"let s=tyc(e);if(s?.max_tokens>=4096)r=s.max_tokens,t=Math.min(t,r)",
+    ),
+    (
+        b"if(It=rs,fr?.push(rs),!rs.isApiErrorMessage){hn=Dwe(rs.message.usage);let Ks=rs.message.model;",
+        b"if(It=rs,fr?.push(rs),!rs.isApiErrorMessage){hn=Dwe(rs.message.usage)||hn;let Ks=rs.message.model;",
     ),
 )
 
