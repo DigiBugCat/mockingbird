@@ -5,6 +5,16 @@ model path backed by CLIProxyAPI. Native Claude models, Anthropic login,
 claude.ai connectors, and account features continue to use Claude Code's
 unchanged first-party transport.
 
+> [!WARNING]
+> **Use at your own risk.** Mockingbird runs a modified, unsupported third-party
+> client. It may break without notice, incur provider charges, or affect account
+> access. Treat patched use as observable: the client retains Claude Code's
+> [operational telemetry and error-reporting paths](https://code.claude.com/docs/en/data-usage)
+> and sends normal [client/version metadata](https://code.claude.com/docs/en/llm-gateway-protocol),
+> while provider logs, traffic patterns, or future integrity checks may also
+> reveal modifications. Mockingbird does not attempt to hide changes or guarantee
+> undetectability.
+
 The custom picker contains:
 
 | Model | Best for | Effort | Default | Tier |
@@ -52,6 +62,9 @@ Mockingbird is an independent interoperability project. It does not grant a
 license to Claude Code or provider services, and it does not bypass provider
 access controls. You are responsible for confirming that your installation,
 authentication method, and use are permitted for your account and jurisdiction.
+Anthropic's [official gateway documentation](https://code.claude.com/docs/en/llm-gateway)
+states that routing Claude Code to non-Claude models is unsupported, so
+Mockingbird operates outside the supported Claude Code configuration surface.
 
 Mockingbird is distributed as source and patch machinery only. It does not
 publish a Claude executable, patched CLIProxyAPI binary, Docker image, package,
