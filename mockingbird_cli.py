@@ -138,24 +138,32 @@ def compose(*arguments: str, check: bool = True) -> subprocess.CompletedProcess[
 
 
 def patch_claude(source: Path, output: Path) -> None:
+    if source.resolve() == output.resolve():
+        raise ValueError(f"refusing to overwrite Claude input in place: {source}")
     expected = VERSIONS["CLAUDE_CODE_OFFICIAL_SHA256"]
     actual = sha256(source)
     if actual != expected:
         raise ValueError(f"refusing unknown Claude input: sha256={actual}, expected={expected}")
     output.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(
-        [sys.executable, str(ROOT / "claude" / "patch_claude_2_1_207_selective.py"), str(source), str(output)],
-        cwd=ROOT / "claude",
-        check=True,
-    )
-    subprocess.run(
-        [sys.executable, str(ROOT / "claude" / "verify_claude_2_1_207_selective.py"), str(output)],
-        cwd=ROOT / "claude",
-        check=True,
-    )
-    patched = sha256(output)
-    if patched != VERSIONS["CLAUDE_CODE_PATCHED_SHA256"]:
-        raise ValueError(f"unexpected patched Claude output: sha256={patched}")
+    temporary = output.with_name(f".{output.name}.mockingbird.tmp.{os.getpid()}")
+    temporary.unlink(missing_ok=True)
+    try:
+        subprocess.run(
+            [sys.executable, str(ROOT / "claude" / "patch_claude_2_1_207_selective.py"), str(source), str(temporary)],
+            cwd=ROOT / "claude",
+            check=True,
+        )
+        subprocess.run(
+            [sys.executable, str(ROOT / "claude" / "verify_claude_2_1_207_selective.py"), str(temporary)],
+            cwd=ROOT / "claude",
+            check=True,
+        )
+        patched = sha256(temporary)
+        if patched != VERSIONS["CLAUDE_CODE_PATCHED_SHA256"]:
+            raise ValueError(f"unexpected patched Claude output: sha256={patched}")
+        os.replace(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def default_official_binary(home: Path) -> Path:
@@ -163,10 +171,17 @@ def default_official_binary(home: Path) -> Path:
     return home / ".local" / "share" / "claude" / "versions" / version
 
 
+def installed_official_binary(home: Path) -> Path:
+    official_link = home / ".local" / "bin" / "claude-official"
+    if official_link.is_symlink():
+        return official_link.resolve()
+    return default_official_binary(home)
+
+
 def install_claude(source_argument: str | None) -> None:
     initialize_runtime()
     home = Path.home()
-    source = Path(source_argument).expanduser() if source_argument else default_official_binary(home)
+    source = Path(source_argument).expanduser() if source_argument else installed_official_binary(home)
     target = source.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
     local_bin = home / ".local" / "bin"
     local_bin.mkdir(parents=True, exist_ok=True)
@@ -216,7 +231,7 @@ exec {shlex.quote(str(target))} "$@"
         os.replace(temporary_active, active_link)
 
     # Capability metadata is derived and may contain defaults from the previous
-    # proxy image. A new Claude process will repopulate it from custom.3.
+    # proxy image. A new Claude process will repopulate it from custom.6.
     (home / ".claude" / "cache" / "model-capabilities.json").unlink(missing_ok=True)
 
     print(f"installed={target}")
@@ -253,14 +268,15 @@ def verify_live_catalog() -> None:
             item.get("max_input_tokens"),
             item.get("max_tokens"),
             item.get("default_effort"),
+            item.get("auto_compact_window"),
         )
         for item in data.get("data", [])
     }
     expected = {
-        "gpt-5.6-luna": (372000, 128000, "medium"),
-        "gpt-5.6-sol": (372000, 128000, "medium"),
-        "gpt-5.6-terra": (372000, 128000, "medium"),
-        "grok-4.5": (500000, 65536, "high"),
+        "gpt-5.6-luna": (372000, 128000, "medium", 367800),
+        "gpt-5.6-sol": (372000, 128000, "medium", 367800),
+        "gpt-5.6-terra": (372000, 128000, "medium", 367800),
+        "grok-4.5": (500000, 65536, "high", 433000),
     }
     if actual != expected:
         raise ValueError(f"unexpected live custom-model catalog: {actual!r}")
@@ -269,10 +285,10 @@ def verify_live_catalog() -> None:
 
 def status() -> None:
     home = Path.home()
-    official = default_official_binary(home)
+    official = installed_official_binary(home)
     patched = official.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
     state: dict[str, object] = {
-        "mockingbird": "0.1.0",
+        "mockingbird": "0.1.2",
         "runtime": str(RUNTIME),
         "runtime_initialized": (RUNTIME / "config.yaml").is_file() and (RUNTIME / "client.env").is_file(),
         "auth_entries": len(list((RUNTIME / "auth").glob("*.json"))) if (RUNTIME / "auth").is_dir() else 0,
@@ -302,7 +318,7 @@ def verify() -> None:
     )
     compose("config", "--quiet")
 
-    source = default_official_binary(Path.home())
+    source = installed_official_binary(Path.home())
     if source.is_file():
         with tempfile.TemporaryDirectory(prefix="mockingbird-claude-") as temporary:
             patch_claude(source, Path(temporary) / "claude")
@@ -365,7 +381,7 @@ def main() -> None:
         compose(*command)
     elif arguments.command == "patch-claude":
         home = Path.home()
-        source = Path(arguments.source).expanduser() if arguments.source else default_official_binary(home)
+        source = Path(arguments.source).expanduser() if arguments.source else installed_official_binary(home)
         output = (
             Path(arguments.output).expanduser()
             if arguments.output

@@ -20,13 +20,37 @@ from mockingbird_cli import PROXY_URL, RUNTIME, VERSIONS, proxy_health
 
 
 DIR = Path(__file__).resolve().parent
-VERSION = "0.1.0"
+VERSION = "0.1.2"
 
 CUSTOM_MODELS = {
-    "gpt-5.6-luna": {"provider": "codex", "effort": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium", "service_tier": "priority"},
-    "gpt-5.6-sol": {"provider": "codex", "effort": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium", "service_tier": "priority"},
-    "gpt-5.6-terra": {"provider": "codex", "effort": ["low", "medium", "high", "xhigh", "max"], "default_effort": "medium", "service_tier": "priority"},
-    "grok-4.5": {"provider": "xai", "effort": ["low", "medium", "high"], "default_effort": "high", "service_tier": "provider default"},
+    "gpt-5.6-luna": {
+        "provider": "codex",
+        "description": "Bounded, repeatable, high-volume extraction, classification, transformation, and structured summaries.",
+        "effort": ["low", "medium", "high", "xhigh", "max"],
+        "default_effort": "medium",
+        "service_tier": "priority",
+    },
+    "gpt-5.6-terra": {
+        "provider": "codex",
+        "description": "Pragmatic everyday coding, debugging, and tool use; the default GPT delegation tier.",
+        "effort": ["low", "medium", "high", "xhigh", "max"],
+        "default_effort": "medium",
+        "service_tier": "priority",
+    },
+    "gpt-5.6-sol": {
+        "provider": "codex",
+        "description": "Complex or ambiguous high-value work, deep research, difficult code changes, and polished results.",
+        "effort": ["low", "medium", "high", "xhigh", "max"],
+        "default_effort": "medium",
+        "service_tier": "priority",
+    },
+    "grok-4.5": {
+        "provider": "xai",
+        "description": "Fast, token-efficient multi-step engineering and agentic tool use; verify factual claims with sources or tools.",
+        "effort": ["low", "medium", "high"],
+        "default_effort": "high",
+        "service_tier": "provider default",
+    },
 }
 
 

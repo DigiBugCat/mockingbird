@@ -8,6 +8,10 @@ import patch_claude_2_1_207 as base
 
 base.PATCHES += (
     (
+        b'YZc=Pr(()=>{let e=gK().latest_per_family;return`The most recent Claude models are the Claude 5 family, Opus 4.8, and Haiku 4.5. Model IDs \\u2014 ${Object.values(e).map((r)=>`${j0(r)?.display_name??r}: \'${r==="claude-haiku-4-5"?"claude-haiku-4-5-20251001":r}\'`).join(", ")}. When building AI applications, default to the latest and most capable Claude models.`})',
+        b'YZc=Pr(()=>`Claude Haiku 4.5 < Sonnet 5 < Opus 4.8 < Fable 5; GPT-5.6 Luna < Terra < Sol. Bounded/high-volume: Haiku/Luna. Everyday coding/tools: Sonnet/Terra. Complex synthesis/polish: Opus/Sol. Hardest/longest: Fable. Fast, token-efficient multi-step engineering/agentic tools: Grok 4.5; verify facts. IDs gpt-5.6-luna, gpt-5.6-terra, gpt-5.6-sol, grok-4.5.`)',
+    ),
+    (
         b'function MGl(){if(!ct(process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY))return!1;if(xn()!=="firstParty")return!1;if(qd())return!1;if(!process.env.ANTHROPIC_BASE_URL)return!1;return!0}',
         b'function MGl(){return ct(process.env.CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY)&&process.env.CLAUDE_CODE_CUSTOM_MODEL_BASE_URL}',
     ),

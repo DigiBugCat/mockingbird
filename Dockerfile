@@ -22,7 +22,7 @@ COPY tests/cliproxy_priority_test.go /src/internal/runtime/executor/helps/mockin
 RUN git apply --check /tmp/custom-models.patch \
     && git apply /tmp/custom-models.patch \
     && go test ./sdk/api/handlers/claude ./internal/registry ./internal/util ./internal/translator/codex/claude ./internal/runtime/executor/helps \
-    && go test ./internal/runtime/executor -run 'TestXAIExecutor(Grok|Composer)ReusesClaudeCodeSession$'
+    && go test ./internal/runtime/executor
 
 RUN CGO_ENABLED=1 GOOS=linux go build -buildvcs=false \
     -ldflags="-s -w -X 'main.Version=${VERSION}' -X 'main.Commit=${CLIPROXY_COMMIT}' -X 'main.BuildDate=${BUILD_DATE}'" \

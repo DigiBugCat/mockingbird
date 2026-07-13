@@ -28,11 +28,11 @@ PATCHES = (
     ),
     (
         b"Optional model override for this agent.",
-        b"Any configured model ID for this agent.",
+        b"Agent model ID.",
     ),
     (
         b'The /agents wizard has been removed.\n\nAsk Claude to create or update subagents for you (e.g. "create a code-reviewer subagent that ..."),\nor edit the files directly:\n  \\u2022 .claude/agents/       (this project)\n  \\u2022 ~/.claude/agents/     (all projects)\n\nDocs: ${"https://code.claude.com/docs/en/sub-agents"}',
-        b'Custom agents live in .claude/agents/ or ~/.claude/agents/. Docs: ${"https://code.claude.com/docs/en/sub-agents"}',
+        b'Agents: .claude/agents/ or ~/.claude/agents/.',
     ),
     (
         b"function eyc(){return!1}",
@@ -48,7 +48,7 @@ PATCHES = (
     ),
     (
         b"Jgc=Se(()=>E.object({id:E.string(),max_input_tokens:E.number().optional(),max_tokens:E.number().optional()}).strip())",
-        b"Jgc=Se(()=>E.object({id:E.string(),max_input_tokens:E.number().optional(),max_tokens:E.number().optional(),default_effort:E.string().optional()}).strip())",
+        b"Jgc=Se(()=>E.object({id:E.string(),max_input_tokens:E.number().optional(),max_tokens:E.number().optional(),default_effort:E.string().optional(),auto_compact_window:E.number().optional()}).strip())",
     ),
     (
         b'function oyc(e,t){if(LS(e))return 1e6;if(t?.includes(xpe.header)&&jG(e))return 1e6;if(TP(e))return 1e6;let r=vFn(e);if(r!==null)return r;let n=be.CLAUDE_CODE_MAX_CONTEXT_TOKENS;if(n!==void 0&&n>0&&!ao(Zo(e)).startsWith("claude-"))return n;return ADr}',
@@ -59,8 +59,12 @@ PATCHES = (
         b'function TXe(e){return tyc(e)?.default_effort??j0(ao(e))?.default_effort??"high"}',
     ),
     (
+        b"function q9(e,t){let r=ao(e),n=UE(),o=sT(e,n);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)",
+        b"function q9(e,t){let r=ao(e),n=UE(),o=sT(e,n),u=tyc(e)?.auto_compact_window;if(u>0)o=Math.min(o,u);if(process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)",
+    ),
+    (
         b"let s=tyc(e);if(s?.max_tokens&&s.max_tokens>=4096)r=s.max_tokens,t=Math.min(t,r)",
-        b"let s=tyc(e);if(s?.max_tokens>=4096)r=s.max_tokens,t=o?Math.min(t,r):r",
+        b"let s=tyc(e);if(s?.max_tokens>=4096)r=s.max_tokens,t=Math.min(t,r)",
     ),
 )
 
