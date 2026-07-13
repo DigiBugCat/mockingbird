@@ -71,8 +71,12 @@ PATCHES = (
         b"let s=tyc(e)?.max_tokens;if(s>=4096)r=s,t=Math.min(t,r)",
     ),
     (
+        b"It,fr=_t?[]:void 0,jr,hn=0",
+        b"It,fr=[],jr,hn=0",
+    ),
+    (
         b"if(It=rs,fr?.push(rs),!rs.isApiErrorMessage){hn=Dwe(rs.message.usage);let Ks=rs.message.model;",
-        b"if(It=rs,fr?.push(rs),!rs.isApiErrorMessage){hn=Dwe(rs.message.usage)||hn;let Ks=rs.message.model;",
+        b"if(It=rs,fr?.push(rs),!rs.isApiErrorMessage){hn=QHu(fr.toReversed(),new Set);let Ks=rs.message.model;",
     ),
 )
 
