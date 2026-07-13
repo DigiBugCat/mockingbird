@@ -264,6 +264,13 @@ class ReleaseTests(unittest.TestCase):
     def test_public_repository_metadata_is_present(self) -> None:
         for name in ("LICENSE", "CONTRIBUTING.md", "SECURITY.md"):
             self.assertTrue((ROOT / name).is_file(), name)
+        readme = (ROOT / "README.md").read_text()
+        notices = (ROOT / "THIRD_PARTY_NOTICES.md").read_text()
+        security = (ROOT / "SECURITY.md").read_text()
+        self.assertIn("Use at your own risk", readme)
+        self.assertIn("does not attempt to hide changes", readme)
+        self.assertIn("does not attempt to evade detection", notices)
+        self.assertIn("does not automatically receive later upstream security", security)
 
     def test_pins_and_patch_contract(self) -> None:
         versions = (ROOT / "versions.env").read_text()
