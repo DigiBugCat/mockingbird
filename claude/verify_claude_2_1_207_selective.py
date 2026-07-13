@@ -9,7 +9,7 @@ import sys
 import patch_claude_2_1_207 as base
 
 
-EXPECTED = "b12cc63bfa469d8433f4e3515c48ced036db3507bd88fe2eae70cd1425118ecf"
+EXPECTED = "5857b22eb232f7d8fba4a164a027bc034e929546ca90b76b1487008ebf33994e"
 
 
 path = sys.argv[1]
@@ -35,7 +35,7 @@ with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCES
         b"anthropicAuthEnabled:F&&yv()",
         b"h_h(p,cn(),F)",
         b"baseURL:F?_s().BASE_API_URL:process.env.CLAUDE_CODE_CUSTOM_MODEL_BASE_URL",
-        b'i.length===1&&i[0].kind==="server"&&i[0].name==="duck-agents"',
+        b'process.env.CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS==="1"',
         b'function ktg(e){if(xn()!=="firstParty"||!/^claude/.test(e))return!1;',
         b"Claude Haiku 4.5 < Sonnet 5 < Opus 4.8 < Fable 5; GPT-5.6 Luna < Terra < Sol",
         b"Fast, token-efficient multi-step engineering/agentic tools: Grok 4.5; verify facts",
@@ -51,6 +51,8 @@ with open(path, "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCES
         raise ValueError(f"entry bytecode span={bytecode}, expected=(0, 0)")
     if b"t=o?Math.min(t,r):r" in source:
         raise ValueError("custom max output tokens must remain a cap, not a per-request default")
+    if b'i[0].kind==="server"&&i[0].name===' in source:
+        raise ValueError("patched source must not contain a channel-specific allowlist")
 
 print("sha256=" + actual)
 print("native_transport=unchanged first-party URL and stored login")
