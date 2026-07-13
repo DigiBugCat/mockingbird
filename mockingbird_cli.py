@@ -19,14 +19,36 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent
-AVIARY_ROOT = Path(os.environ.get("AVIARY_ROOT", ROOT.parents[1])).expanduser()
-RUNTIME = Path(
-    os.environ.get(
-        "MOCKINGBIRD_RUNTIME",
-        str(AVIARY_ROOT / "runtime" / "cliproxyapi"),
-    )
-).expanduser()
+
+
+def default_runtime(home: Path | None = None) -> Path:
+    state_home = os.environ.get("XDG_STATE_HOME")
+    if state_home:
+        return Path(state_home).expanduser() / "mockingbird"
+    return (home or Path.home()) / ".local" / "state" / "mockingbird"
+
+
+RUNTIME = Path(os.environ.get("MOCKINGBIRD_RUNTIME", str(default_runtime()))).expanduser()
 PROXY_URL = os.environ.get("MOCKINGBIRD_PROXY_URL", "http://127.0.0.1:8317")
+ACTIVE_WAS_ABSENT_MARKER = ".claude-active-was-absent"
+OFFICIAL_LINK_CREATED_MARKER = ".claude-official-link-created"
+
+
+def legacy_runtime(home: Path | None = None) -> Path:
+    return (home or Path.home()) / "aviary" / "runtime" / "cliproxyapi"
+
+
+def migrate_legacy_runtime(runtime: Path | None = None, legacy: Path | None = None) -> bool:
+    destination = runtime or RUNTIME
+    source = legacy or legacy_runtime()
+    if destination.exists() or destination.is_symlink() or not source.is_dir():
+        return False
+    if not (source / "config.yaml").is_file() or not (source / "client.env").is_file():
+        return False
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    source.replace(destination)
+    print(f"migrated_runtime={source} -> {destination}")
+    return True
 
 
 def load_versions() -> dict[str, str]:
@@ -40,6 +62,7 @@ def load_versions() -> dict[str, str]:
             raise ValueError(f"invalid versions.env line: {raw!r}")
         values[key] = value
     required = {
+        "MOCKINGBIRD_VERSION",
         "CLIPROXY_COMMIT",
         "CLIPROXY_VERSION",
         "CLIPROXY_BUILD_DATE",
@@ -91,6 +114,7 @@ def extract_api_key(config: str) -> str:
 
 
 def initialize_runtime() -> str:
+    migrate_legacy_runtime()
     RUNTIME.mkdir(parents=True, exist_ok=True)
     os.chmod(RUNTIME, 0o700)
     auth = RUNTIME / "auth"
@@ -105,16 +129,23 @@ def initialize_runtime() -> str:
     config = template.replace("__MOCKINGBIRD_API_KEY__", api_key)
     atomic_write(config_path, config, 0o600)
 
-    launcher_environment = "\n".join(
-        (
-            f"CLAUDE_CODE_CUSTOM_MODEL_BASE_URL={shlex.quote(PROXY_URL)}",
-            f"CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN={shlex.quote(api_key)}",
-            "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1",
-            "DISABLE_UPDATES=1",
-            "",
+    client_path = RUNTIME / "client.env"
+    trust_local_channels = os.environ.get("MOCKINGBIRD_TRUST_LOCAL_DEVELOPMENT_CHANNELS") == "1"
+    if client_path.is_file():
+        trust_local_channels = trust_local_channels or any(
+            line.strip() == "CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS=1"
+            for line in client_path.read_text().splitlines()
         )
-    )
-    atomic_write(RUNTIME / "client.env", launcher_environment, 0o600)
+    launcher_environment_lines = [
+        f"CLAUDE_CODE_CUSTOM_MODEL_BASE_URL={shlex.quote(PROXY_URL)}",
+        f"CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN={shlex.quote(api_key)}",
+        "CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1",
+        "DISABLE_UPDATES=1",
+    ]
+    if trust_local_channels:
+        launcher_environment_lines.append("CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS=1")
+    launcher_environment = "\n".join((*launcher_environment_lines, ""))
+    atomic_write(client_path, launcher_environment, 0o600)
     return api_key
 
 
@@ -217,6 +248,7 @@ exec {shlex.quote(str(target))} "$@"
     atomic_write(launcher, launcher_content, 0o700)
 
     if not official_link.exists() and not official_link.is_symlink():
+        atomic_write(RUNTIME / OFFICIAL_LINK_CREATED_MARKER, "", 0o600)
         temporary_official = local_bin / ".claude-official.mockingbird.tmp"
         temporary_official.unlink(missing_ok=True)
         temporary_official.symlink_to(source)
@@ -225,6 +257,8 @@ exec {shlex.quote(str(target))} "$@"
     if not active_is_ours:
         if active_link.exists() or active_link.is_symlink():
             active_link.replace(backup)
+        else:
+            atomic_write(RUNTIME / ACTIVE_WAS_ABSENT_MARKER, "", 0o600)
         temporary_active = local_bin / ".claude.mockingbird.tmp"
         temporary_active.unlink(missing_ok=True)
         temporary_active.symlink_to(launcher.name)
@@ -237,6 +271,51 @@ exec {shlex.quote(str(target))} "$@"
     print(f"installed={target}")
     print(f"launcher={active_link} -> {launcher.name}")
     print(f"official={official_link} -> {source}")
+
+
+def uninstall_claude() -> None:
+    home = Path.home()
+    local_bin = home / ".local" / "bin"
+    launcher = local_bin / "claude-mockingbird"
+    official_link = local_bin / "claude-official"
+    active_link = local_bin / "claude"
+    backup = local_bin / "claude.pre-mockingbird"
+
+    if not active_link.is_symlink() or active_link.resolve() != launcher.resolve():
+        raise FileNotFoundError(f"refusing to alter non-Mockingbird launcher: {active_link}")
+
+    active_was_absent = (RUNTIME / ACTIVE_WAS_ABSENT_MARKER).is_file()
+    official_link_created = (RUNTIME / OFFICIAL_LINK_CREATED_MARKER).is_file()
+    if backup.exists() or backup.is_symlink():
+        os.replace(backup, active_link)
+        restored = str(active_link)
+    elif active_was_absent:
+        active_link.unlink()
+        restored = "absent"
+    else:
+        if not official_link.is_symlink() or not official_link.resolve().is_file():
+            raise FileNotFoundError(f"cannot restore Claude: {official_link} is missing or invalid")
+        temporary_active = local_bin / ".claude.mockingbird.uninstall.tmp"
+        temporary_active.unlink(missing_ok=True)
+        temporary_active.symlink_to(official_link.name)
+        os.replace(temporary_active, active_link)
+        restored = f"{active_link} -> {official_link.name}"
+
+    launcher.unlink(missing_ok=True)
+    official = installed_official_binary(home)
+    patched = official.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
+    patched_removed = False
+    if patched.is_file() and sha256(patched) == VERSIONS["CLAUDE_CODE_PATCHED_SHA256"]:
+        patched.unlink()
+        patched_removed = True
+    if official_link_created and official_link.is_symlink() and official_link.resolve() == official.resolve():
+        official_link.unlink()
+    (RUNTIME / ACTIVE_WAS_ABSENT_MARKER).unlink(missing_ok=True)
+    (RUNTIME / OFFICIAL_LINK_CREATED_MARKER).unlink(missing_ok=True)
+    (home / ".claude" / "cache" / "model-capabilities.json").unlink(missing_ok=True)
+
+    print(f"restored={restored}")
+    print(f"patched_removed={str(patched_removed).lower()}")
 
 
 def proxy_health() -> dict[str, object]:
@@ -288,7 +367,7 @@ def status() -> None:
     official = installed_official_binary(home)
     patched = official.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
     state: dict[str, object] = {
-        "mockingbird": "0.1.2",
+        "mockingbird": VERSIONS["MOCKINGBIRD_VERSION"],
         "runtime": str(RUNTIME),
         "runtime_initialized": (RUNTIME / "config.yaml").is_file() and (RUNTIME / "client.env").is_file(),
         "auth_entries": len(list((RUNTIME / "auth").glob("*.json"))) if (RUNTIME / "auth").is_dir() else 0,
@@ -352,6 +431,7 @@ def main() -> None:
 
     install_parser = subparsers.add_parser("install-claude", help="patch Claude and install secret-free launchers")
     install_parser.add_argument("source", nargs="?")
+    subparsers.add_parser("uninstall-claude", help="restore the pre-Mockingbird Claude launcher")
 
     arguments = parser.parse_args()
     if arguments.command == "init":
@@ -390,6 +470,8 @@ def main() -> None:
         patch_claude(source, output)
     elif arguments.command == "install-claude":
         install_claude(arguments.source)
+    elif arguments.command == "uninstall-claude":
+        uninstall_claude()
 
 
 if __name__ == "__main__":

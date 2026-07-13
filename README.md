@@ -48,21 +48,28 @@ the 500k window. xAI determines whether API compaction is separately metered.
 - authorization to patch and run the software under the applicable licenses
   and law
 
-No Claude executable, OAuth credential, API key, or runtime log is included in
-this repository.
+Mockingbird is an independent interoperability project. It does not grant a
+license to Claude Code or provider services, and it does not bypass provider
+access controls. You are responsible for confirming that your installation,
+authentication method, and use are permitted for your account and jurisdiction.
 
 Mockingbird is distributed as source and patch machinery only. It does not
 publish a Claude executable, patched CLIProxyAPI binary, Docker image, package,
 or release attachment. The Compose service is built locally from the pinned
 upstream commit and has `pull_policy: never`.
 
-The optional Aviary diagnostics door additionally expects `uv` and a sibling
-`../../lib/aviary-sdk` checkout. The proxy and Claude launcher do not depend on
-that service.
-
 ## Install
 
-From `~/aviary/birds/mockingbird`:
+Clone the source wherever you keep local tools; this layout matches Aviary's
+product convention:
+
+```bash
+mkdir -p ~/aviary/products
+git clone https://github.com/DigiBugCat/mockingbird.git ~/aviary/products/mockingbird
+cd ~/aviary/products/mockingbird
+```
+
+Then initialize and build locally:
 
 ```bash
 ./bin/mockingbird init
@@ -75,9 +82,22 @@ From `~/aviary/birds/mockingbird`:
 ```
 
 `init` is idempotent. It creates a random loopback API key and a launcher env
-file with mode 0600 under `~/aviary/runtime/cliproxyapi`; OAuth credentials stay
-in that runtime directory. Existing credentials and API keys are preserved,
-while the owned proxy policy is reconciled to the checked-in template.
+file with mode 0600 under `${XDG_STATE_HOME:-~/.local/state}/mockingbird`; OAuth
+credentials stay in that runtime directory. Existing credentials and API keys
+are preserved, while the owned proxy policy is reconciled to the checked-in
+template. Set `MOCKINGBIRD_RUNTIME` to use a different state directory.
+
+Development-channel consent remains interactive by default. If you only run
+channels you develop locally and accept the risk, persist the local-development
+opt-in with:
+
+```bash
+MOCKINGBIRD_TRUST_LOCAL_DEVELOPMENT_CHANNELS=1 ./bin/mockingbird init
+```
+
+Do not use this opt-in for channels downloaded from the internet.
+Existing installs under the exact former `~/aviary/runtime/cliproxyapi` path
+are migrated once when the new state directory does not yet exist.
 
 `install-claude` hash-gates the official binary, produces the patched binary
 locally, verifies the deterministic output hash, atomically installs
@@ -85,6 +105,8 @@ locally, verifies the deterministic output hash, atomically installs
 untouched input available as `claude-official`. The normal
 `claude` command points to the Mockingbird launcher. Start a new Claude session
 after installing a new patch because running processes retain their old code.
+Run `./bin/mockingbird uninstall-claude` to restore the preserved launcher and
+remove the deterministic patched copy.
 
 Mockingbird intentionally does not download Claude Code. With the native Linux
 installer layout it reads the user's existing
@@ -104,6 +126,7 @@ credential needs refreshing.
 ./bin/mockingbird restart
 ./bin/mockingbird logs
 ./bin/mockingbird status
+./bin/mockingbird uninstall-claude
 ```
 
 The proxy binds only to `127.0.0.1:8317`; remote management and the control
@@ -127,3 +150,9 @@ server. Neither step makes a provider request.
 
 See [claude/README.md](claude/README.md) for the bytecode patch contract and
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream licensing.
+
+## License and security
+
+Original Mockingbird code is available under the [MIT License](LICENSE).
+Third-party software and services retain their own terms and licenses. Report
+vulnerabilities through the process in [SECURITY.md](SECURITY.md).

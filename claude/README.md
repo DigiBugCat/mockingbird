@@ -27,8 +27,10 @@ pinned version/hash below, and writes the patched copy on that machine.
   and Grok parents while retaining native Claude-family behavior.
 - Main sessions and subagents receive the same compact workload-routing ladder
   for native Claude, GPT-5.6, and Grok 4.5 models.
-- The trusted local `server:duck-agents` development channel is auto-consented
-  only when it is the sole requested development channel.
+- Development-channel consent remains interactive by default. A user may opt
+  into trusting locally developed channels by setting
+  `CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS=1`; downloaded channels should
+  never be run with this setting.
 
 Pinned official input:
 
@@ -40,7 +42,7 @@ sha256: 85e7e988a392d859f90802ca21fb26e89d3c9ab527f5ed0b08df3955e34d5c83
 Deterministic patched output:
 
 ```text
-sha256: b12cc63bfa469d8433f4e3515c48ced036db3507bd88fe2eae70cd1425118ecf
+sha256: 5857b22eb232f7d8fba4a164a027bc034e929546ca90b76b1487008ebf33994e
 ```
 
 Rebuild and verify directly:

@@ -53,7 +53,7 @@ base.PATCHES += (
     ),
     (
         b'if(!f()||xn()!=="firstParty"||m(g("policySettings")))',
-        b'if(!f()||xn()!=="firstParty"||m(g("policySettings"))||(i.length===1&&i[0].kind==="server"&&i[0].name==="duck-agents"))',
+        b'if(!f()||xn()!=="firstParty"||m(g("policySettings"))||process.env.CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS==="1")',
     ),
     (
         b'function ktg(e){if(xn()!=="firstParty")return!1;',
