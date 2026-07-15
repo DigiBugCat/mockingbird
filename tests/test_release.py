@@ -17,6 +17,7 @@ from mockingbird_cli import (
     legacy_runtime,
     migrate_legacy_runtime,
     patch_claude,
+    platform_contract,
 )
 
 
@@ -52,7 +53,7 @@ class ReleaseTests(unittest.TestCase):
     def test_installed_official_binary_follows_preserved_link(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary) / "home"
-            alternate = Path(temporary) / "alternate" / "claude-2.1.207"
+            alternate = Path(temporary) / "alternate" / "claude-2.1.210"
             alternate.parent.mkdir(parents=True)
             alternate.write_text("official placeholder\n")
             local_bin = home / ".local" / "bin"
@@ -63,7 +64,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_patcher_refuses_source_output_collision(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
-            source = Path(temporary) / "2.1.207-mockingbird"
+            source = Path(temporary) / "2.1.210-mockingbird"
             source.write_text("official placeholder\n")
             with self.assertRaisesRegex(ValueError, "overwrite Claude input in place"):
                 patch_claude(source, source)
@@ -92,6 +93,21 @@ class ReleaseTests(unittest.TestCase):
             subprocess.run(command, env=environment, check=True, capture_output=True, text=True)
             after = hashlib.sha256(config.read_bytes()).hexdigest()
             self.assertEqual(before, after)
+
+    def test_platform_contract_selects_exact_supported_artifacts(self) -> None:
+        linux = platform_contract("Linux", "x86_64")
+        darwin = platform_contract("Darwin", "arm64")
+        self.assertEqual(linux["id"], "linux-x64")
+        self.assertEqual(darwin["id"], "darwin-arm64")
+        self.assertNotEqual(linux["official_sha256"], darwin["official_sha256"])
+        self.assertEqual(linux["patcher"], "patch_claude_2_1_210_selective.py")
+        self.assertEqual(darwin["verifier"], "verify_claude_2_1_210_selective.py")
+
+    def test_platform_contract_rejects_unpinned_hosts(self) -> None:
+        for system, machine in (("Darwin", "x86_64"), ("Linux", "arm64"), ("Windows", "AMD64")):
+            with self.subTest(system=system, machine=machine):
+                with self.assertRaisesRegex(RuntimeError, "unsupported platform"):
+                    platform_contract(system, machine)
 
     def test_local_development_channel_trust_requires_explicit_opt_in(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -180,7 +196,7 @@ class ReleaseTests(unittest.TestCase):
             (runtime / OFFICIAL_LINK_CREATED_MARKER).write_text("")
             local_bin = home / ".local" / "bin"
             local_bin.mkdir(parents=True)
-            official = home / ".local" / "share" / "claude" / "versions" / "2.1.207"
+            official = home / ".local" / "share" / "claude" / "versions" / "2.1.210"
             official.parent.mkdir(parents=True)
             official.write_text("official placeholder\n")
             launcher = local_bin / "claude-mockingbird"
@@ -213,11 +229,12 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotIn('name: "gpt-5.3-codex-spark"', template)
 
     def test_model_routing_guidance_covers_the_curated_catalog(self) -> None:
-        patcher = (ROOT / "claude" / "patch_claude_2_1_207_selective.py").read_text()
+        patcher = (ROOT / "claude" / "patch_claude_2_1_210_selective.py").read_text()
         readme = (ROOT / "README.md").read_text()
         self.assertIn("Claude Haiku 4.5 < Sonnet 5 < Opus 4.8 < Fable 5", patcher)
         self.assertIn("GPT-5.6 Luna < Terra < Sol", patcher)
-        self.assertIn("token-efficient multi-step engineering/agentic tools: Grok 4.5", patcher)
+        self.assertIn("token-efficient multi-step engineering/agentic tools:", patcher)
+        self.assertIn('b"Grok 4.5; verify facts.', patcher)
         for model in ("gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", "grok-4.5"):
             self.assertIn(model, patcher)
             self.assertIn(model, readme)
@@ -227,8 +244,8 @@ class ReleaseTests(unittest.TestCase):
             ROOT / "config.yaml",
             ROOT / "client.env",
             ROOT / "auth",
-            ROOT / "claude-2.1.207",
-            ROOT / "2.1.207-mockingbird",
+            ROOT / "claude-2.1.210",
+            ROOT / "2.1.210-mockingbird",
             ROOT / "claude-mockingbird",
             ROOT / "CLIProxyAPI",
         }
@@ -274,17 +291,31 @@ class ReleaseTests(unittest.TestCase):
 
     def test_pins_and_patch_contract(self) -> None:
         versions = (ROOT / "versions.env").read_text()
-        verifier = (ROOT / "claude" / "verify_claude_2_1_207_selective.py").read_text()
+        verifier = (ROOT / "claude" / "verify_claude_2_1_210_selective.py").read_text()
         proxy_patch = (ROOT / "patches" / "custom-models.patch").read_text()
-        self.assertIn("85e7e988a392d859f90802ca21fb26e89d3c9ab527f5ed0b08df3955e34d5c83", versions)
-        self.assertIn("f40ab165ed65acf18ac8c2b666242ebb8676004e7da86bdc3639acffd2724228", verifier)
-        patcher = (ROOT / "claude" / "patch_claude_2_1_207_selective.py").read_text()
+        for digest in (
+            "e7d2ceb53ed4c2ced1fe7fc1c6331c98dc5f7b4c9b2722d9c5fa3dd5dff6f719",
+            "f8eb12813a39a67ee6819a6177ce92bc949517318cd9d136f8241c5e4da27d80",
+            "1b471d62d1117482689d75447f5e050c640da717a5a3c91e6c13792450f8c662",
+            "6cbf9dd5b774def0bf844e61773932b55ea4efea5bde277c5fd71ba97b6bd467",
+        ):
+            self.assertIn(digest, versions + verifier)
+        patcher = (ROOT / "claude" / "patch_claude_2_1_210_selective.py").read_text()
         self.assertIn("CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS", patcher)
-        client_patch = (ROOT / "claude" / "patch_claude_2_1_207.py").read_text()
-        self.assertIn("It,fr=[],jr,hn=0", client_patch)
-        self.assertIn("hn=QHu(fr.toReversed(),new Set)", client_patch)
+        client_patch = (ROOT / "claude" / "patch_claude_2_1_210.py").read_text()
+        self.assertIn('"linux-x86_64"', client_patch)
+        self.assertIn('"darwin-arm64"', client_patch)
+        self.assertIn('string = f"{validator}.string()".encode()', client_patch)
+        self.assertNotIn('string = b"E.string()"', client_patch)
+        self.assertIn("toReversed(),new Set", client_patch)
         self.assertIn('source:u?"model-default":"auto"', client_patch)
         self.assertNotIn('i[0].kind==="server"&&i[0].name===', patcher)
+        binary_support = (ROOT / "claude" / "bun_executable.py").read_text()
+        self.assertIn("__BUN", binary_support)
+        self.assertIn("codesign", binary_support)
+        self.assertTrue((ROOT / "claude" / "macos-entitlements.plist").is_file())
+        self.assertIn('claudeCodePinnedUserAgent  = "claude-cli/2.1.210"', proxy_patch)
+        self.assertIn("foreign platform schema marker present", verifier)
         self.assertIn('case "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna":', proxy_patch)
         self.assertIn('defaultEffort = "medium"', proxy_patch)
         self.assertIn('result["auto_compact_window"] = maxInput - 4200', proxy_patch)
@@ -299,9 +330,28 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn('/responses/compact', proxy_patch)
         self.assertNotIn('case "gpt-5.6-sol":\n+\t\t\t\t\tdefaultEffort = "low"', proxy_patch)
 
+    def test_darwin_patch_never_injects_linux_validator_symbol(self) -> None:
+        claude_dir = ROOT / "claude"
+        sys.path.insert(0, str(claude_dir))
+        try:
+            patch_module = __import__("patch_claude_2_1_210")
+            replacements = [replacement for _, replacement in patch_module.PATCHES["darwin-arm64"]]
+        finally:
+            sys.path.remove(str(claude_dir))
+        self.assertIn(b"v.string()", replacements)
+        self.assertNotIn(b"E.string()", replacements)
+
     def test_generated_artifacts_are_ignored(self) -> None:
         ignored = (ROOT / ".gitignore").read_text().splitlines()
-        for name in ("config.yaml", "client.env", "auth/", "2.1.207-mockingbird", "claude-mockingbird"):
+        for name in (
+            "config.yaml",
+            "client.env",
+            "auth/",
+            "claude-[0-9]*",
+            "[0-9]*.[0-9]*.[0-9]*",
+            "[0-9]*.[0-9]*.[0-9]*-mockingbird",
+            "claude-mockingbird",
+        ):
             self.assertIn(name, ignored)
 
 

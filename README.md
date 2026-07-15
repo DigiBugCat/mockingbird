@@ -1,6 +1,6 @@
 # Mockingbird
 
-Mockingbird freezes Claude Code at 2.1.207 and adds a local, isolated custom
+Mockingbird freezes Claude Code at 2.1.210 and adds a local, isolated custom
 model path backed by CLIProxyAPI. Native Claude models, Anthropic login,
 claude.ai connectors, and account features continue to use Claude Code's
 unchanged first-party transport.
@@ -51,12 +51,26 @@ the 500k window. xAI determines whether API compaction is separately metered.
 
 ## Requirements
 
-- Linux x86-64
+- Linux x86-64 or macOS Apple Silicon
 - Python 3.11+
 - Docker with Compose v2
-- an official local Claude Code 2.1.207 installation
+- an official local Claude Code 2.1.210 installation for the current platform
 - authorization to patch and run the software under the applicable licenses
   and law
+
+## Support matrix
+
+| Host | Architecture | Claude Code | Executable patch | Patched-copy signature | Status |
+| --- | --- | --- | --- | --- | --- |
+| Linux | x86-64 | 2.1.210 | ELF64 `.bun` section | No re-signing required | Supported and deterministically verified |
+| macOS | Apple Silicon (`arm64`) | 2.1.210 | Mach-O `__BUN,__bun` section | Ad-hoc, hardened runtime, exact Bun entitlements | Supported, deterministically verified, and provider-smoke-tested |
+| Linux | ARM64 | — | — | — | Unsupported; fails closed |
+| macOS | Intel (`x86-64`) | — | — | — | Unsupported; fails closed |
+| Windows | Any | — | — | — | Unsupported; fails closed |
+
+Each supported platform has an independent official-input hash, patch anchor
+table, deterministic output hash, and verifier. See
+[`claude/README.md`](claude/README.md) for the exact artifact contracts.
 
 Mockingbird is an independent interoperability project. It does not grant a
 license to Claude Code or provider services, and it does not bypass provider
@@ -112,8 +126,9 @@ Do not use this opt-in for channels downloaded from the internet.
 Existing installs under the exact former `~/aviary/runtime/cliproxyapi` path
 are migrated once when the new state directory does not yet exist.
 
-`install-claude` hash-gates the official binary, produces the patched binary
-locally, verifies the deterministic output hash, atomically installs
+`install-claude` selects the current platform contract, hash-gates the official
+binary, produces the patched binary locally, verifies the deterministic output
+hash, and atomically installs
 `claude-mockingbird` even while an older process is running, and keeps the
 untouched input available as `claude-official`. The normal
 `claude` command points to the Mockingbird launcher. Start a new Claude session
@@ -121,11 +136,18 @@ after installing a new patch because running processes retain their old code.
 Run `./bin/mockingbird uninstall-claude` to restore the preserved launcher and
 remove the deterministic patched copy.
 
+On macOS, changing the embedded module invalidates Anthropic's Developer ID
+signature. Mockingbird re-signs only the copied executable with an ad-hoc local
+signature, preserving the hardened-runtime and JIT-related entitlements needed
+by Bun, then verifies that signature before installation. The untouched
+`claude-official` executable retains Anthropic's original signature.
+
 Mockingbird intentionally does not download Claude Code. With the native Linux
 installer layout it reads the user's existing
-`~/.local/share/claude/versions/2.1.207`; an alternate official location can be
+`~/.local/share/claude/versions/2.1.210`; the native macOS installer uses the
+same layout. An alternate official location can be
 passed as `./bin/mockingbird install-claude SOURCE`. Only the exact pinned
-2.1.207 SHA-256 is accepted.
+2.1.210 SHA-256 for the detected platform is accepted.
 
 Codex auth uses the device flow. xAI auth prints the no-browser OAuth flow from
 inside the one-shot container. Re-run either command whenever that provider's
@@ -161,8 +183,39 @@ runs the Go tests (including all 30 GPT model/protocol/effort priority
 combinations and both native compaction bridges), and compiles the pinned
 server. Neither step makes a provider request.
 
+Before publishing a release, run one opt-in end-to-end request through a custom
+model as well. This exercises the lazily evaluated model schema and actual
+loopback transport that structural verification cannot reach. It consumes
+provider subscription usage:
+
+```bash
+claude -p --model gpt-5.6-sol --output-format json \
+  'Reply with exactly MOCKINGBIRD_SOL_OK and nothing else.'
+```
+
+Require a successful result, the exact response text, and `gpt-5.6-sol` in the
+reported model usage before publishing.
+
 See [claude/README.md](claude/README.md) for the bytecode patch contract and
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream licensing.
+
+## Changelog
+
+### 0.1.6 — 2026-07-15
+
+- Upgraded both supported client artifacts to Claude Code 2.1.210.
+- Added native macOS Apple Silicon patching with deterministic Mach-O parsing,
+  ad-hoc hardened-runtime signing, exact entitlement checks, and rollback to
+  the untouched Anthropic executable.
+- Added automatic Linux x86-64 versus macOS arm64 contract selection with
+  independent official and patched hashes.
+- Updated the CLIProxy bridge to `7.2.71-custom.8`, including the pinned 2.1.210
+  client user agent, response-model normalization, and expanded translator
+  tests.
+- Strengthened release verification with foreign-platform schema rejection,
+  live four-model catalog validation, and version-generic binary exclusions.
+
+Earlier releases are available in the repository's Git tags.
 
 ## License and security
 

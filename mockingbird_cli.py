@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import os
+import platform
 import re
 import secrets
 import shlex
@@ -68,8 +69,10 @@ def load_versions() -> dict[str, str]:
         "CLIPROXY_BUILD_DATE",
         "CLIPROXY_IMAGE",
         "CLAUDE_CODE_VERSION",
-        "CLAUDE_CODE_OFFICIAL_SHA256",
-        "CLAUDE_CODE_PATCHED_SHA256",
+        "CLAUDE_CODE_LINUX_X64_OFFICIAL_SHA256",
+        "CLAUDE_CODE_LINUX_X64_PATCHED_SHA256",
+        "CLAUDE_CODE_DARWIN_ARM64_OFFICIAL_SHA256",
+        "CLAUDE_CODE_DARWIN_ARM64_PATCHED_SHA256",
     }
     missing = sorted(required - values.keys())
     if missing:
@@ -78,6 +81,31 @@ def load_versions() -> dict[str, str]:
 
 
 VERSIONS = load_versions()
+
+
+def platform_contract(system: str | None = None, machine: str | None = None) -> dict[str, str]:
+    """Return the exact Claude patch contract for the current native platform."""
+    system_name = (system or platform.system()).lower()
+    machine_name = (machine or platform.machine()).lower()
+    if system_name == "linux" and machine_name in {"x86_64", "amd64"}:
+        platform_id = "linux-x64"
+        prefix = "CLAUDE_CODE_LINUX_X64"
+    elif system_name == "darwin" and machine_name in {"arm64", "aarch64"}:
+        platform_id = "darwin-arm64"
+        prefix = "CLAUDE_CODE_DARWIN_ARM64"
+    else:
+        raise RuntimeError(
+            f"unsupported platform: system={system or platform.system()!r}, "
+            f"machine={machine or platform.machine()!r}; supported: linux-x64, darwin-arm64"
+        )
+    script_version = VERSIONS["CLAUDE_CODE_VERSION"].replace(".", "_")
+    return {
+        "id": platform_id,
+        "official_sha256": VERSIONS[f"{prefix}_OFFICIAL_SHA256"],
+        "patched_sha256": VERSIONS[f"{prefix}_PATCHED_SHA256"],
+        "patcher": f"patch_claude_{script_version}_selective.py",
+        "verifier": f"verify_claude_{script_version}_selective.py",
+    }
 
 
 def sha256(path: Path) -> str:
@@ -171,7 +199,8 @@ def compose(*arguments: str, check: bool = True) -> subprocess.CompletedProcess[
 def patch_claude(source: Path, output: Path) -> None:
     if source.resolve() == output.resolve():
         raise ValueError(f"refusing to overwrite Claude input in place: {source}")
-    expected = VERSIONS["CLAUDE_CODE_OFFICIAL_SHA256"]
+    contract = platform_contract()
+    expected = contract["official_sha256"]
     actual = sha256(source)
     if actual != expected:
         raise ValueError(f"refusing unknown Claude input: sha256={actual}, expected={expected}")
@@ -180,17 +209,17 @@ def patch_claude(source: Path, output: Path) -> None:
     temporary.unlink(missing_ok=True)
     try:
         subprocess.run(
-            [sys.executable, str(ROOT / "claude" / "patch_claude_2_1_207_selective.py"), str(source), str(temporary)],
+            [sys.executable, str(ROOT / "claude" / contract["patcher"]), str(source), str(temporary)],
             cwd=ROOT / "claude",
             check=True,
         )
         subprocess.run(
-            [sys.executable, str(ROOT / "claude" / "verify_claude_2_1_207_selective.py"), str(temporary)],
+            [sys.executable, str(ROOT / "claude" / contract["verifier"]), str(temporary)],
             cwd=ROOT / "claude",
             check=True,
         )
         patched = sha256(temporary)
-        if patched != VERSIONS["CLAUDE_CODE_PATCHED_SHA256"]:
+        if patched != contract["patched_sha256"]:
             raise ValueError(f"unexpected patched Claude output: sha256={patched}")
         os.replace(temporary, output)
     finally:
@@ -265,7 +294,7 @@ exec {shlex.quote(str(target))} "$@"
         os.replace(temporary_active, active_link)
 
     # Capability metadata is derived and may contain defaults from the previous
-    # proxy image. A new Claude process will repopulate it from custom.7.
+    # proxy image. A new Claude process will repopulate it from the current image.
     (home / ".claude" / "cache" / "model-capabilities.json").unlink(missing_ok=True)
 
     print(f"installed={target}")
@@ -305,7 +334,7 @@ def uninstall_claude() -> None:
     official = installed_official_binary(home)
     patched = official.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
     patched_removed = False
-    if patched.is_file() and sha256(patched) == VERSIONS["CLAUDE_CODE_PATCHED_SHA256"]:
+    if patched.is_file() and sha256(patched) == platform_contract()["patched_sha256"]:
         patched.unlink()
         patched_removed = True
     if official_link_created and official_link.is_symlink() and official_link.resolve() == official.resolve():
@@ -367,6 +396,7 @@ def verify_live_catalog() -> None:
 
 def status() -> None:
     home = Path.home()
+    contract = platform_contract()
     official = installed_official_binary(home)
     patched = official.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
     state: dict[str, object] = {
@@ -376,11 +406,12 @@ def status() -> None:
         "auth_entries": len(list((RUNTIME / "auth").glob("*.json"))) if (RUNTIME / "auth").is_dir() else 0,
         "proxy": {"url": PROXY_URL, "health": proxy_health()},
         "claude": {
+            "platform": contract["id"],
             "version": VERSIONS["CLAUDE_CODE_VERSION"],
             "official_present": official.is_file(),
-            "official_hash_ok": official.is_file() and sha256(official) == VERSIONS["CLAUDE_CODE_OFFICIAL_SHA256"],
+            "official_hash_ok": official.is_file() and sha256(official) == contract["official_sha256"],
             "patched_present": patched.is_file(),
-            "patched_hash_ok": patched.is_file() and sha256(patched) == VERSIONS["CLAUDE_CODE_PATCHED_SHA256"],
+            "patched_hash_ok": patched.is_file() and sha256(patched) == contract["patched_sha256"],
         },
         "cliproxy": {
             "version": VERSIONS["CLIPROXY_VERSION"],
