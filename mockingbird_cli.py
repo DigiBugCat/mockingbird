@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -33,6 +34,13 @@ RUNTIME = Path(os.environ.get("MOCKINGBIRD_RUNTIME", str(default_runtime()))).ex
 PROXY_URL = os.environ.get("MOCKINGBIRD_PROXY_URL", "http://127.0.0.1:8317")
 ACTIVE_WAS_ABSENT_MARKER = ".claude-active-was-absent"
 OFFICIAL_LINK_CREATED_MARKER = ".claude-official-link-created"
+DOCTOR_EGRESS_HOSTS = ("chatgpt.com", "api.x.ai")
+DOCTOR_TCP_TIMEOUT_SECONDS = 8
+DOCTOR_DOCKER_TIMEOUT_SECONDS = 20
+
+
+class DoctorError(RuntimeError):
+    """A bounded Mockingbird runtime diagnostic failed."""
 
 
 def legacy_runtime(home: Path | None = None) -> Path:
@@ -186,13 +194,20 @@ def compose_environment() -> dict[str, str]:
     return environment
 
 
-def compose(*arguments: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+def compose(
+    *arguments: str,
+    check: bool = True,
+    timeout: float | None = None,
+    capture_output: bool = False,
+) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["docker", "compose", "--project-directory", str(ROOT), "-f", str(ROOT / "compose.yaml"), *arguments],
         cwd=ROOT,
         env=compose_environment(),
         check=check,
         text=True,
+        timeout=timeout,
+        capture_output=capture_output,
     )
 
 
@@ -238,10 +253,26 @@ def installed_official_binary(home: Path) -> Path:
     return default_official_binary(home)
 
 
+def generated_launcher_target(launcher: Path) -> Path | None:
+    if not launcher.is_file():
+        return None
+    for line in launcher.read_text().splitlines():
+        if not line.startswith("exec ") or not line.endswith(' "$@"'):
+            continue
+        fields = shlex.split(line)
+        if len(fields) == 3 and fields[0] == "exec" and fields[2] == "$@":
+            return Path(fields[1])
+    return None
+
+
 def install_claude(source_argument: str | None) -> None:
     initialize_runtime()
     home = Path.home()
-    source = Path(source_argument).expanduser() if source_argument else installed_official_binary(home)
+    source = (
+        Path(source_argument).expanduser()
+        if source_argument
+        else installed_official_binary(home)
+    ).resolve()
     target = source.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"
     local_bin = home / ".local" / "bin"
     local_bin.mkdir(parents=True, exist_ok=True)
@@ -250,10 +281,22 @@ def install_claude(source_argument: str | None) -> None:
     active_link = local_bin / "claude"
     backup = local_bin / "claude.pre-mockingbird"
 
-    if official_link.exists() or official_link.is_symlink():
-        if not official_link.is_symlink() or official_link.resolve() != source.resolve():
-            raise FileExistsError(f"refusing to replace unexpected {official_link}")
     active_is_ours = active_link.is_symlink() and active_link.resolve() == launcher.resolve()
+    official_link_owned = (RUNTIME / OFFICIAL_LINK_CREATED_MARKER).is_file()
+    previous_official = (
+        official_link.resolve()
+        if official_link.is_symlink() and official_link.resolve().is_file()
+        else None
+    )
+    previous_target = generated_launcher_target(launcher) if active_is_ours else None
+    update_official_link = False
+    if official_link.exists() or official_link.is_symlink():
+        if not official_link.is_symlink():
+            raise FileExistsError(f"refusing to replace unexpected {official_link}")
+        if official_link.resolve() != source.resolve():
+            if not official_link_owned or not active_is_ours:
+                raise FileExistsError(f"refusing to replace unexpected {official_link}")
+            update_official_link = True
     if (active_link.exists() or active_link.is_symlink()) and not active_is_ours:
         if backup.exists() or backup.is_symlink():
             raise FileExistsError(
@@ -278,6 +321,8 @@ exec {shlex.quote(str(target))} "$@"
 
     if not official_link.exists() and not official_link.is_symlink():
         atomic_write(RUNTIME / OFFICIAL_LINK_CREATED_MARKER, "", 0o600)
+        update_official_link = True
+    if update_official_link:
         temporary_official = local_bin / ".claude-official.mockingbird.tmp"
         temporary_official.unlink(missing_ok=True)
         temporary_official.symlink_to(source)
@@ -292,6 +337,19 @@ exec {shlex.quote(str(target))} "$@"
         temporary_active.unlink(missing_ok=True)
         temporary_active.symlink_to(launcher.name)
         os.replace(temporary_active, active_link)
+
+    if (
+        active_link.is_symlink()
+        and active_link.resolve() == launcher.resolve()
+        and official_link_owned
+        and previous_official is not None
+        and previous_target is not None
+        and previous_target != target
+        and previous_target.name.endswith("-mockingbird")
+        and previous_target.parent == previous_official.parent
+        and previous_target.is_file()
+    ):
+        previous_target.unlink()
 
     # Capability metadata is derived and may contain defaults from the previous
     # proxy image. A new Claude process will repopulate it from the current image.
@@ -349,11 +407,102 @@ def uninstall_claude() -> None:
 
 def proxy_health() -> dict[str, object]:
     try:
-        with urllib.request.urlopen(f"{PROXY_URL}/healthz", timeout=2) as response:
+        parsed = urllib.parse.urlsplit(PROXY_URL)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
+            return {"ok": False, "error": "invalid or credential-bearing proxy URL"}
+        health_url = f"{PROXY_URL.rstrip('/')}/healthz"
+    except ValueError:
+        return {"ok": False, "error": "invalid or credential-bearing proxy URL"}
+
+    try:
+        with urllib.request.urlopen(health_url, timeout=2) as response:
             body = response.read(512).decode("utf-8", "replace")
-            return {"ok": response.status == 200, "status": response.status, "body": body}
-    except (OSError, urllib.error.URLError) as error:
-        return {"ok": False, "error": str(error)}
+            try:
+                payload = json.loads(body)
+            except (json.JSONDecodeError, TypeError):
+                return {
+                    "ok": False,
+                    "status": response.status,
+                    "error": "invalid proxy health response",
+                }
+            healthy = response.status == 200 and isinstance(payload, dict) and payload.get("status") == "ok"
+            if not healthy:
+                return {
+                    "ok": False,
+                    "status": response.status,
+                    "error": "proxy health status is not ok",
+                }
+            return {"ok": True, "status": response.status, "body": body}
+    except urllib.error.HTTPError as error:
+        return {"ok": False, "status": error.code, "error": f"HTTP {error.code}"}
+    except (OSError, urllib.error.URLError, ValueError):
+        return {"ok": False, "error": "proxy health request failed"}
+
+
+def doctor() -> None:
+    """Check local proxy liveness and container egress without provider requests."""
+    issues: list[str] = []
+    health = proxy_health()
+    if health.get("ok"):
+        print(f"local_proxy=ok status={health.get('status', 'unknown')}")
+    else:
+        detail = health.get("error")
+        if detail is None and "status" in health:
+            detail = f"HTTP {health['status']}"
+        print(f"local_proxy=failed error={detail or 'unknown'}")
+        issues.append("local proxy is not healthy")
+
+    probe_script = f"""\
+set -u
+failed=0
+for host in "$@"; do
+    if /usr/bin/timeout {DOCTOR_TCP_TIMEOUT_SECONDS}s /bin/bash -ec 'exec 3<>"/dev/tcp/${{1}}/443"' mockingbird-doctor "$host"; then
+        printf 'egress=%s:443 ok\\n' "$host"
+    else
+        code=$?
+        printf 'egress=%s:443 failed exit=%s\\n' "$host" "$code" >&2
+        failed=1
+    fi
+done
+exit "$failed"
+"""
+    try:
+        result = compose(
+            "exec",
+            "-T",
+            "cliproxyapi",
+            "/bin/bash",
+            "-c",
+            probe_script,
+            "mockingbird-doctor",
+            *DOCTOR_EGRESS_HOSTS,
+            check=False,
+            timeout=DOCTOR_DOCKER_TIMEOUT_SECONDS,
+            capture_output=True,
+        )
+    except subprocess.TimeoutExpired:
+        issues.append(
+            f"Docker egress probe timed out after {DOCTOR_DOCKER_TIMEOUT_SECONDS}s; "
+            "the Docker daemon may be unresponsive"
+        )
+    except OSError as error:
+        issues.append(f"Docker egress probe could not start: {error}")
+    else:
+        if result.stdout:
+            print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
+        if result.stderr:
+            print(result.stderr, end="" if result.stderr.endswith("\n") else "\n", file=sys.stderr)
+        if result.returncode != 0:
+            issues.append(f"Docker egress probe exited with status {result.returncode}")
+
+    if issues:
+        raise DoctorError("; ".join(issues))
+    print("doctor=ok (no credentials read; no HTTP or provider inference requests made)")
 
 
 def verify_live_catalog() -> None:
@@ -423,7 +572,7 @@ def status() -> None:
     compose("ps", check=False)
 
 
-def verify() -> None:
+def verify(source_argument: str | None = None, require_source: bool = False) -> None:
     subprocess.run(
         [sys.executable, "-m", "unittest", "discover", "-s", str(ROOT / "tests"), "-p", "test_*.py"],
         cwd=ROOT,
@@ -431,10 +580,16 @@ def verify() -> None:
     )
     compose("config", "--quiet")
 
-    source = installed_official_binary(Path.home())
+    source = (
+        Path(source_argument).expanduser()
+        if source_argument
+        else installed_official_binary(Path.home())
+    )
     if source.is_file():
         with tempfile.TemporaryDirectory(prefix="mockingbird-claude-") as temporary:
             patch_claude(source, Path(temporary) / "claude")
+    elif require_source:
+        raise FileNotFoundError(f"required official Claude input is absent at {source}")
     else:
         print(f"claude_patch=skipped (official input absent at {source})")
     if proxy_health().get("ok"):
@@ -454,7 +609,17 @@ def main() -> None:
     subparsers.add_parser("restart", help="restart the loopback proxy")
     subparsers.add_parser("logs", help="follow proxy logs")
     subparsers.add_parser("status", help="show a secret-free local status report")
-    subparsers.add_parser("verify", help="run all no-cost release checks")
+    subparsers.add_parser("doctor", help="check local health and bounded no-secret container egress")
+    verify_parser = subparsers.add_parser("verify", help="run all no-cost release checks")
+    verify_parser.add_argument(
+        "--source",
+        help="patch and verify this official Claude executable instead of the installed input",
+    )
+    verify_parser.add_argument(
+        "--require-source",
+        action="store_true",
+        help="fail instead of skipping when the selected official Claude input is absent",
+    )
 
     auth_parser = subparsers.add_parser("auth", help="authenticate a custom-model provider")
     auth_parser.add_argument("provider", choices=("codex", "xai"))
@@ -484,8 +649,14 @@ def main() -> None:
         compose("logs", "--tail", "100", "-f")
     elif arguments.command == "status":
         status()
+    elif arguments.command == "doctor":
+        try:
+            doctor()
+        except DoctorError as error:
+            print(f"doctor=failed ({error})", file=sys.stderr)
+            raise SystemExit(1) from error
     elif arguments.command == "verify":
-        verify()
+        verify(arguments.source, arguments.require_source)
     elif arguments.command == "auth":
         initialize_runtime()
         flag = "--codex-device-login" if arguments.provider == "codex" else "--xai-login"

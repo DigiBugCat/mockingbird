@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Patch Claude Code 2.1.210's embedded Bun module graph."""
+"""Patch Claude Code 2.1.218's embedded Bun module graph."""
 
 from __future__ import annotations
 
@@ -11,34 +11,44 @@ from bun_executable import executable_kind, patch_copy, sha256, sign_macos
 
 
 OFFICIAL_SHA256 = {
-    "linux-x86_64": "e7d2ceb53ed4c2ced1fe7fc1c6331c98dc5f7b4c9b2722d9c5fa3dd5dff6f719",
-    "darwin-arm64": "1b471d62d1117482689d75447f5e050c640da717a5a3c91e6c13792450f8c662",
+    "linux-x86_64": "e12071751a9336b8af1012c103358ff04ac18f9aaff4a738cff7ba5cdfaf63f2",
+    "darwin-arm64": "71abaff59312c9a9b6a1d818365048b42e4e95cc521a823660eded3e0880d9b7",
 }
 
 
 def _base_patches(kind: str) -> tuple[tuple[bytes, bytes], ...]:
     if kind == "linux-x86_64":
-        validator, memo, provider = "A", "Ee", "Cn"
-        capabilities, capability = "C0c", "I0c"
-        one_million, normalize, beta, beta_capable, other_one_million = "B_", "uo", "Rfe", "RW", "ZP"
-        context_override, env, default_context = "Gjn", "Se", "_8t"
-        default_effort, catalog = "ZJe", "mC"
-        compact, beta_headers, context = "L9", "fv", "HE"
-        compact_next = "DGe"
-        output = "tZe"
-        history_current, history, history_enabled, history_usage = "Ht", "Rr", "wt", "TTe"
-        history_aggregate = "ybu"
+        validator, memo = "b", "_e"
+        capabilities, capability = "wYc", "kYc"
+        capability_enabled, capability_fetch, headless = "xYc", "HYc", "da"
+        one_million, normalize, beta, beta_capable, other_one_million = "jb", "_o", "Vye", "DV", "NO"
+        context_limit, context_override, env, default_context = "RYc", "KZn", "Z", "ZQt"
+        normalize_model = "Ei"
+        default_effort, catalog = "lot", "Sw"
+        compact, beta_headers, context = "PY", "MA", "Xv"
+        compact_next = "s8e"
+        history_current, history, history_enabled, history_usage = "ln", "Wr", "Ze", "PHe"
+        history_aggregate = "SId"
+        assistant, model = "Ln", "Gi"
+        structured_result = "At"
+        usage_total = "Ar"
+        gateway_discovery, gateway_enabled = "gCc", "fCc"
     elif kind == "darwin-arm64":
-        validator, memo, provider = "v", "Se", "An"
-        capabilities, capability = "DAc", "MAc"
-        one_million, normalize, beta, beta_capable, other_one_million = "B_", "uo", "Ofe", "Oq", "eL"
-        context_override, env, default_context = "G3n", "Te", "gWt"
-        default_effort, catalog = "eQe", "m0"
-        compact, beta_headers, context = "LV", "fE", "RS"
-        compact_next = "M5e"
-        output = "rZe"
-        history_current, history, history_enabled, history_usage = "Rt", "Hr", "Ct", "xwe"
-        history_aggregate = "wbu"
+        validator, memo = "b", "ye"
+        capabilities, capability = "IKc", "HKc"
+        capability_enabled, capability_fetch, headless = "PKc", "LKc", "da"
+        one_million, normalize, beta, beta_capable, other_one_million = "qb", "yo", "Y_e", "M8", "BM"
+        context_limit, context_override, env, default_context = "NKc", "JZn", "Z", "XQt"
+        normalize_model = "Si"
+        default_effort, catalog = "cot", "TC"
+        compact, beta_headers, context = "NK", "Lv", "JE"
+        compact_next = "cGe"
+        history_current, history, history_enabled, history_usage = "ln", "Wr", "Ze", "Mxe"
+        history_aggregate = "kId"
+        assistant, model = "On", "ji"
+        structured_result = "vt"
+        usage_total = "vr"
+        gateway_discovery, gateway_enabled = "TRc", "_Rc"
     else:
         raise ValueError(f"unsupported executable kind={kind!r}")
 
@@ -54,16 +64,16 @@ def _base_patches(kind: str) -> tuple[tuple[bytes, bytes], ...]:
         f"auto_compact_window:{validator}.number().optional()}}).strip())"
     ).encode()
     context_before = (
-        f"function {'D0c' if kind == 'linux-x86_64' else '$Ac'}(e,t){{if({one_million}(e))return 1e6;"
+        f"function {context_limit}(e,t){{if({one_million}(e))return 1e6;"
         f"if(t?.includes({beta}.header)&&{beta_capable}(e))return 1e6;if({other_one_million}(e))return 1e6;"
         f"let r={context_override}(e);if(r!==null)return r;let n={env}.CLAUDE_CODE_MAX_CONTEXT_TOKENS;"
-        f"if(n!==void 0&&n>0&&!{normalize}(ri(e)).startsWith(\"claude-\"))return n;return {default_context}}}"
+        f"if(n!==void 0&&n>0&&!{normalize}({normalize_model}(e)).startsWith(\"claude-\"))return n;return {default_context}}}"
     ).encode()
     context_after = (
-        f"function {'D0c' if kind == 'linux-x86_64' else '$Ac'}(e,t){{if({one_million}(e)&&{normalize}(e).startsWith(\"claude-\"))return 1e6;"
+        f"function {context_limit}(e,t){{if({one_million}(e)&&{normalize}(e).startsWith(\"claude-\"))return 1e6;"
         f"let r={capability}(e)?.max_input_tokens;if(r>0)return r;if(t?.includes({beta}.header)&&{beta_capable}(e))return 1e6;"
         f"if({other_one_million}(e))return 1e6;r={context_override}(e);if(r!==null)return r;"
-        f"let n={env}.CLAUDE_CODE_MAX_CONTEXT_TOKENS;if(n!==void 0&&n>0&&!{normalize}(ri(e)).startsWith(\"claude-\"))return n;"
+        f"let n={env}.CLAUDE_CODE_MAX_CONTEXT_TOKENS;if(n!==void 0&&n>0&&!{normalize}({normalize_model}(e)).startsWith(\"claude-\"))return n;"
         f"return {default_context}}}"
     ).encode()
     compact_before = (
@@ -77,16 +87,18 @@ def _base_patches(kind: str) -> tuple[tuple[bytes, bytes], ...]:
     output_before = (
         f"let s={capability}(e);if(s?.max_tokens&&s.max_tokens>=4096)r=s.max_tokens,t=Math.min(t,r)"
     ).encode()
-    output_after = (
-        f"let s={capability}(e)?.max_tokens;if(s>=4096)r=s,t=Math.min(t,r)"
+    output_after = f"let s={capability}(e)?.max_tokens;if(s>=4096)r=s,t=Math.min(t,r)".encode()
+    history_before = (
+        f"{history_current},{history}={history_enabled}?[]:void 0,{structured_result},{usage_total}=0"
     ).encode()
-    history_before = f"{history_current},{history}={history_enabled}?[]:void 0,Wt,pr=0".encode()
-    history_after = f"{history_current},{history}=[],Wt,pr=0".encode()
+    history_after = f"{history_current},{history}=[],{structured_result},{usage_total}=0".encode()
     usage_before = (
-        f"if({history_current}=es,{history}?.push(es),!es.isApiErrorMessage){{pr={history_usage}(es.message.usage);let ks=es.message.model;"
+        f"if({history_current}={assistant},{history}?.push({assistant}),!{assistant}.isApiErrorMessage){{"
+        f"{usage_total}={history_usage}({assistant}.message.usage);let {model}={assistant}.message.model;"
     ).encode()
     usage_after = (
-        f"if({history_current}=es,{history}?.push(es),!es.isApiErrorMessage){{pr={history_aggregate}({history}.toReversed(),new Set);let ks=es.message.model;"
+        f"if({history_current}={assistant},{history}.push({assistant}),!{assistant}.isApiErrorMessage){{"
+        f"{usage_total}={history_aggregate}({history}.toReversed(),new Set);let {model}={assistant}.message.model;"
     ).encode()
 
     return (
@@ -98,16 +110,16 @@ def _base_patches(kind: str) -> tuple[tuple[bytes, bytes], ...]:
             b"Agents: .claude/agents/ or ~/.claude/agents/.",
         ),
         (
-            f"function {'k0c' if kind == 'linux-x86_64' else 'LAc'}(){{return!1}}".encode(),
-            f"function {'k0c' if kind == 'linux-x86_64' else 'LAc'}(){{return!0}}".encode(),
+            f"function {capability_enabled}(){{return!1}}".encode(),
+            f"function {capability_enabled}(){{return!0}}".encode(),
         ),
         (
-            f"async function {'R0c' if kind == 'linux-x86_64' else 'NAc'}(){{if(!{'k0c' if kind == 'linux-x86_64' else 'LAc'}())return;if(aa())return;try".encode(),
-            f"async function {'R0c' if kind == 'linux-x86_64' else 'NAc'}(){{if(!{'k0c' if kind == 'linux-x86_64' else 'LAc'}())return;try".encode(),
+            f"async function {capability_fetch}(){{if(!{capability_enabled}())return;if({headless}())return;try".encode(),
+            f"async function {capability_fetch}(){{if(!{capability_enabled}())return;try".encode(),
         ),
         (
-            f"async function {'fYl' if kind == 'linux-x86_64' else 'yYl'}(){{if(!{'uYl' if kind == 'linux-x86_64' else 'mYl'}())return;if(aa())return;try".encode(),
-            f"async function {'fYl' if kind == 'linux-x86_64' else 'yYl'}(){{if(!{'uYl' if kind == 'linux-x86_64' else 'mYl'}())return;try".encode(),
+            f"async function {gateway_discovery}(){{if(!{gateway_enabled}())return;if({headless}())return;try".encode(),
+            f"async function {gateway_discovery}(){{if(!{gateway_enabled}())return;try".encode(),
         ),
         (schema, expanded_schema),
         (context_before, context_after),

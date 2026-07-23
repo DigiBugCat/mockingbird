@@ -54,7 +54,7 @@ index d9ac0c2d..e03b41f7 100644
  	codexDefaultImageToolModel = "gpt-image-2"
  	codexResponsesLiteHeader   = "X-OpenAI-Internal-Codex-Responses-Lite"
  	codexResponsesLiteMetadata = "client_metadata.ws_request_header_x_openai_internal_codex_responses_lite"
-+	claudeCodePinnedUserAgent  = "claude-cli/2.1.210"
++	claudeCodePinnedUserAgent  = "claude-cli/2.1.218"
 +	claudeCodeCompactPreamble  = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
 +	claudeCodeCompactTask      = "Your task is to create a detailed summary"
 +	claudeCodeCompactReminder  = "REMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task."
@@ -65,7 +65,7 @@ index d9ac0c2d..e03b41f7 100644
  	return originalTranslated, body
  }
  
-+// bridgePinnedClaudeCodeCompaction adapts Claude Code 2.1.210's client-side
++// bridgePinnedClaudeCodeCompaction adapts Claude Code 2.1.218's client-side
 +// summary request to Codex's native two-step compaction flow. Claude sends the
 +// entire conversation followed by a stable summary prompt; sending that request
 +// directly to /responses can exceed the Codex context window before Claude gets
@@ -314,7 +314,7 @@ index 00000000..eb85ee33
 +}
 +
 +func pinnedClaudeCodeCompactTestHeaders() http.Header {
-+	return http.Header{"User-Agent": []string{"claude-cli/2.1.210 (external, cli)"}}
++	return http.Header{"User-Agent": []string{"claude-cli/2.1.218 (external, cli)"}}
 +}
 +
 +func validClaudeCodeCompactTestPrompt() string {

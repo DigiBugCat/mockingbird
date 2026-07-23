@@ -13,6 +13,7 @@ from pathlib import Path
 
 
 TRAILER = b"\n---- Bun! ----\n"
+RCODESIGN_VERSION = "0.29.0"
 OFFSETS = struct.Struct("<QIIIIII")
 MODULE_SIZE = 52
 LC_SEGMENT_64 = 0x19
@@ -149,17 +150,30 @@ def patch_copy(source: Path, output: Path, patches: tuple[tuple[bytes, bytes], .
 
 
 def sign_macos(path: Path, entitlements: Path) -> None:
+    rcodesign = shutil.which("rcodesign")
+    if rcodesign is None:
+        raise RuntimeError(
+            "rcodesign 0.29.0 is required for reproducible macOS patch signing; "
+            "install it with: cargo install apple-codesign --version 0.29.0 --locked"
+        )
+    version = subprocess.run(
+        [rcodesign, "--version"], check=True, capture_output=True, text=True
+    ).stdout.strip()
+    if version != f"apple-codesign {RCODESIGN_VERSION}":
+        raise RuntimeError(
+            f"rcodesign {RCODESIGN_VERSION} is required, found {version!r}"
+        )
     subprocess.run(
         [
-            "codesign",
-            "--force",
-            "--sign",
-            "-",
-            "--identifier",
+            rcodesign,
+            "--config-file",
+            "/dev/null",
+            "sign",
+            "--binary-identifier",
             "com.anthropic.claude-code",
-            "--options",
+            "--code-signature-flags",
             "runtime",
-            "--entitlements",
+            "--entitlements-xml-file",
             str(entitlements),
             str(path),
         ],

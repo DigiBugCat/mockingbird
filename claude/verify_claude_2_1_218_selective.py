@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify final selective-routing Claude Code 2.1.210 artifacts."""
+"""Verify final selective-routing Claude Code 2.1.218 artifacts."""
 
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from bun_executable import entry_module, executable_kind, sha256, verify_macos_s
 
 
 EXPECTED = {
-    "linux-x86_64": "f8eb12813a39a67ee6819a6177ce92bc949517318cd9d136f8241c5e4da27d80",
-    "darwin-arm64": "6cbf9dd5b774def0bf844e61773932b55ea4efea5bde277c5fd71ba97b6bd467",
+    "linux-x86_64": "c62f507e04f0228793c5f22d4ca5ca56fea5a61bc198f0c4a19f0b3adbd2e7e0",
+    "darwin-arm64": "d01d93118c521fc40321d5f67e9853242222ec94388fa0a7ea584fc5e6d36fb5",
 }
 
 EXPECTED_ENTITLEMENTS = {
@@ -35,17 +35,24 @@ with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS
         raise ValueError(f"patched {kind} sha256={actual}, expected={EXPECTED[kind]}")
     source_start, source_length, record = entry_module(data, kind)
     source = data[source_start : source_start + source_length]
-    history_marker = (
-        b"pr=ybu(Rr.toReversed(),new Set)"
-        if kind == "linux-x86_64"
-        else b"pr=wbu(Hr.toReversed(),new Set)"
-    )
-    provider_marker = (
-        b'function _hg(e){if(Cn()!=="firstParty"||!/^claude/.test(e))return!1;'
-        if kind == "linux-x86_64"
-        else b'function whg(e){if(An()!=="firstParty"||!/^claude/.test(e))return!1;'
-    )
-    model_schema_marker = b"model:E.string()" if kind == "linux-x86_64" else b"model:v.string()"
+    if kind == "linux-x86_64":
+        history_marker = b"Ar=SId(Wr.toReversed(),new Set)"
+        provider_marker = b'function aay(e){if(Rn()!=="firstParty"||!/^claude/.test(e))return!1;'
+        capability_schema_marker = (
+            b"wYc=_e(()=>b.object({id:b.string(),max_input_tokens:b.number().optional(),"
+            b"max_tokens:b.number().optional(),default_effort:b.string().optional(),"
+            b"auto_compact_window:b.number().optional()}).strip())"
+        )
+        foreign_capability_schema_marker = b"IKc=ye(()=>b.object({id:b.string(),max_input_tokens:"
+    else:
+        history_marker = b"vr=kId(Wr.toReversed(),new Set)"
+        provider_marker = b'function pa_(e){if(Dn()!=="firstParty"||!/^claude/.test(e))return!1;'
+        capability_schema_marker = (
+            b"IKc=ye(()=>b.object({id:b.string(),max_input_tokens:b.number().optional(),"
+            b"max_tokens:b.number().optional(),default_effort:b.string().optional(),"
+            b"auto_compact_window:b.number().optional()}).strip())"
+        )
+        foreign_capability_schema_marker = b"wYc=_e(()=>b.object({id:b.string(),max_input_tokens:"
     markers = (
         b"CLAUDE_CODE_CUSTOM_MODEL_BASE_URL",
         b"CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN",
@@ -53,13 +60,14 @@ with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS
         b'let n={"X-CLIProxyAPI-Raw-Model-IDs":"true"};',
         b'&&{"X-CLIProxyAPI-Raw-Model-IDs":"true"}',
         b"anthropicAuthEnabled:F&&",
-        b"baseURL:F?ys().BASE_API_URL:process.env.CLAUDE_CODE_CUSTOM_MODEL_BASE_URL",
+        b"process.env.CLAUDE_CODE_CUSTOM_MODEL_BASE_URL",
         b'process.env.CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS==="1"',
         provider_marker,
         b"Claude Haiku 4.5 < Sonnet 5 < Opus 4.8 < Fable 5; GPT-5.6 Luna < Terra < Sol",
         b"Fast, token-efficient multi-step engineering/agentic tools: Grok 4.5; verify facts",
         b"a.data.data.filter((d)=>d.id)",
-        model_schema_marker,
+        b"model:b.string()",
+        capability_schema_marker,
         b"auto_compact_window:",
         b'configured:o,source:u?"model-default":"auto"',
         b"?.max_tokens;if(s>=4096)r=s,t=Math.min(t,r)",
@@ -68,9 +76,10 @@ with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS
     for marker in markers:
         if marker not in source:
             raise ValueError(f"missing patched source marker: {marker!r}")
-    foreign_schema_marker = b"model:v.string()" if kind == "linux-x86_64" else b"model:E.string()"
-    if foreign_schema_marker in source:
-        raise ValueError(f"foreign platform schema marker present: {foreign_schema_marker!r}")
+    if b'model:b.enum(["sonnet","opus","haiku","fable"])' in source:
+        raise ValueError("restricted built-in model enum remains in patched agent schema")
+    if foreign_capability_schema_marker in source:
+        raise ValueError(f"foreign platform capability schema present: {foreign_capability_schema_marker!r}")
     bytecode = struct.unpack_from("<II", data, record + 24)
     if bytecode != (0, 0):
         raise ValueError(f"entry bytecode span={bytecode}, expected=(0, 0)")
