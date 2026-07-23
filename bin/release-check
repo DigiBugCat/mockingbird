@@ -1,0 +1,28 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 2 ]; then
+    echo "usage: $0 DARWIN_ARM64_OFFICIAL LINUX_X64_OFFICIAL" >&2
+    exit 2
+fi
+
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) ;;
+    *)
+        echo "two-platform release-check requires an Apple-silicon Mac; use GitHub Actions for native per-platform certification" >&2
+        exit 2
+        ;;
+esac
+
+darwin_artifact=$1
+linux_artifact=$2
+
+MOCKINGBIRD_TEST_DARWIN_ARM64=$darwin_artifact \
+MOCKINGBIRD_TEST_LINUX_X64=$linux_artifact \
+MOCKINGBIRD_REQUIRED_ARTIFACTS=darwin-arm64,linux-x64 \
+python3 -m unittest discover -s tests -p 'test_*.py'
+
+./bin/mockingbird verify --source "$darwin_artifact" --require-source
+./bin/mockingbird build
+
+echo "release_check=ok artifacts=darwin-arm64,linux-x64 provider_smoke=not_run"

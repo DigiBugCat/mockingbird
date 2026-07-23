@@ -1,4 +1,4 @@
-# Claude Code 2.1.207 selective custom-model patch
+# Claude Code 2.1.218 selective custom-model patch
 
 Mockingbird patches a local copy of Claude Code's embedded Bun entry module. It
 does not distribute either the official or patched executable.
@@ -34,30 +34,44 @@ pinned version/hash below, and writes the patched copy on that machine.
   `CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS=1`; downloaded channels should
   never be run with this setting.
 
-Pinned official input:
+Pinned official inputs:
 
 ```text
-version: 2.1.207 Linux x86-64
-sha256: 85e7e988a392d859f90802ca21fb26e89d3c9ab527f5ed0b08df3955e34d5c83
+version: 2.1.218 Linux x86-64
+sha256: e12071751a9336b8af1012c103358ff04ac18f9aaff4a738cff7ba5cdfaf63f2
+
+version: 2.1.218 macOS arm64
+sha256: 71abaff59312c9a9b6a1d818365048b42e4e95cc521a823660eded3e0880d9b7
 ```
 
-Deterministic patched output:
+Deterministic patched outputs:
 
 ```text
-sha256: f450dfdd748816f438d1924580afaed1ac15287c66e7fc10e84d072e608bae28
+Linux x86-64: c62f507e04f0228793c5f22d4ca5ca56fea5a61bc198f0c4a19f0b3adbd2e7e0
+macOS arm64: d01d93118c521fc40321d5f67e9853242222ec94388fa0a7ea584fc5e6d36fb5
 ```
 
 Rebuild and verify directly:
 
 ```bash
-python3 patch_claude_2_1_207_selective.py \
-  ~/.local/share/claude/versions/2.1.207 \
-  /tmp/claude-2.1.207-mockingbird
-python3 verify_claude_2_1_207_selective.py \
-  /tmp/claude-2.1.207-mockingbird
+python3 patch_claude_2_1_218_selective.py \
+  ~/.local/share/claude/versions/2.1.218 \
+  /tmp/claude-2.1.218-mockingbird
+python3 verify_claude_2_1_218_selective.py \
+  /tmp/claude-2.1.218-mockingbird
 ```
 
-The patcher first requires the exact official input hash and the verifier then
-requires the exact output hash plus all routing markers and a cleared entry
-bytecode span. `../bin/mockingbird install-claude` performs this process and
-installs a launcher that reads its token from a mode-0600 runtime env file.
+The patcher detects ELF x86-64 or thin Mach-O arm64, requires that platform's
+exact official input hash, and then applies its platform-specific minified
+source anchors. The verifier requires the exact output hash plus all routing
+markers and a cleared entry bytecode span.
+
+On macOS, patching invalidates Anthropic's Developer ID signature. Pinned
+`rcodesign` 0.29.0 deterministically ad-hoc signs the copy with hardened
+runtime enabled and the checked-in Bun JIT, library-validation, Apple Events,
+and audio-input entitlements. Verification requires a strict valid signature
+and an exact entitlement match. The official input is never modified and
+retains its Anthropic signature.
+
+`../bin/mockingbird install-claude` performs this process and installs a
+launcher that reads its token from a mode-0600 runtime env file.

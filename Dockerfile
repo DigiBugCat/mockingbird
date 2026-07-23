@@ -21,7 +21,7 @@ COPY config/config.yaml.template /tmp/mockingbird-config.yaml.template
 COPY tests/cliproxy_priority_test.go /src/internal/runtime/executor/helps/mockingbird_priority_test.go
 RUN git apply --check /tmp/custom-models.patch \
     && git apply /tmp/custom-models.patch \
-    && go test ./sdk/api/handlers/claude ./internal/registry ./internal/util ./internal/translator/codex/claude ./internal/runtime/executor/helps \
+    && go test ./sdk/api/handlers/claude ./sdk/translator ./internal/registry ./internal/util ./internal/translator/codex/claude ./internal/runtime/executor/helps \
     && go test ./internal/runtime/executor
 
 RUN CGO_ENABLED=1 GOOS=linux go build -buildvcs=false \

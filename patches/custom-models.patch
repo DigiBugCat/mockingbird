@@ -1,5 +1,5 @@
 diff --git a/internal/registry/model_registry.go b/internal/registry/model_registry.go
-index 1bc2715..8f47375 100644
+index 1bc2715d..c8f3d476 100644
 --- a/internal/registry/model_registry.go
 +++ b/internal/registry/model_registry.go
 @@ -102,6 +102,8 @@ type ThinkingSupport struct {
@@ -47,14 +47,14 @@ index 1bc2715..8f47375 100644
  
  	case "gemini":
 diff --git a/internal/runtime/executor/codex_executor.go b/internal/runtime/executor/codex_executor.go
-index d9ac0c2..e03b41f 100644
+index d9ac0c2d..e03b41f7 100644
 --- a/internal/runtime/executor/codex_executor.go
 +++ b/internal/runtime/executor/codex_executor.go
 @@ -40,6 +40,10 @@ const (
  	codexDefaultImageToolModel = "gpt-image-2"
  	codexResponsesLiteHeader   = "X-OpenAI-Internal-Codex-Responses-Lite"
  	codexResponsesLiteMetadata = "client_metadata.ws_request_header_x_openai_internal_codex_responses_lite"
-+	claudeCodePinnedUserAgent  = "claude-cli/2.1.207"
++	claudeCodePinnedUserAgent  = "claude-cli/2.1.218"
 +	claudeCodeCompactPreamble  = "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools."
 +	claudeCodeCompactTask      = "Your task is to create a detailed summary"
 +	claudeCodeCompactReminder  = "REMINDER: Do NOT call any tools. Respond with plain text only — an <analysis> block followed by a <summary> block. Tool calls will be rejected and you will fail the task."
@@ -65,7 +65,7 @@ index d9ac0c2..e03b41f 100644
  	return originalTranslated, body
  }
  
-+// bridgePinnedClaudeCodeCompaction adapts Claude Code 2.1.207's client-side
++// bridgePinnedClaudeCodeCompaction adapts Claude Code 2.1.218's client-side
 +// summary request to Codex's native two-step compaction flow. Claude sends the
 +// entire conversation followed by a stable summary prompt; sending that request
 +// directly to /responses can exceed the Codex context window before Claude gets
@@ -269,7 +269,7 @@ index d9ac0c2..e03b41f 100644
  	if err != nil {
 diff --git a/internal/runtime/executor/codex_executor_claude_compact_bridge_test.go b/internal/runtime/executor/codex_executor_claude_compact_bridge_test.go
 new file mode 100644
-index 0000000..eb85ee3
+index 00000000..eb85ee33
 --- /dev/null
 +++ b/internal/runtime/executor/codex_executor_claude_compact_bridge_test.go
 @@ -0,0 +1,278 @@
@@ -314,7 +314,7 @@ index 0000000..eb85ee3
 +}
 +
 +func pinnedClaudeCodeCompactTestHeaders() http.Header {
-+	return http.Header{"User-Agent": []string{"claude-cli/2.1.207 (external, cli)"}}
++	return http.Header{"User-Agent": []string{"claude-cli/2.1.218 (external, cli)"}}
 +}
 +
 +func validClaudeCodeCompactTestPrompt() string {
@@ -457,7 +457,7 @@ index 0000000..eb85ee3
 +		want    bool
 +	}{
 +		{name: "pinned compaction", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: compactPayload, want: true},
-+		{name: "different Claude Code version", format: sdktranslator.FormatClaude, headers: http.Header{"User-Agent": []string{"claude-cli/2.1.208 (external, cli)"}}, payload: compactPayload},
++		{name: "different Claude Code version", format: sdktranslator.FormatClaude, headers: http.Header{"User-Agent": []string{"claude-cli/2.1.209 (external, cli)"}}, payload: compactPayload},
 +		{name: "ordinary pinned request", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: ordinaryPayload},
 +		{name: "missing exact reminder", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: missingReminderPayload},
 +		{name: "extra text part", format: sdktranslator.FormatClaude, headers: pinnedClaudeCodeCompactTestHeaders(), payload: extraPartPayload},
@@ -552,7 +552,7 @@ index 0000000..eb85ee3
 +	}
 +}
 diff --git a/internal/runtime/executor/xai_executor.go b/internal/runtime/executor/xai_executor.go
-index 3df00ad..1977153 100644
+index 3df00adf..19771539 100644
 --- a/internal/runtime/executor/xai_executor.go
 +++ b/internal/runtime/executor/xai_executor.go
 @@ -85,6 +85,40 @@ func (e *XAIExecutor) Identifier() string {
@@ -728,7 +728,7 @@ index 3df00ad..1977153 100644
  
 diff --git a/internal/runtime/executor/xai_executor_claude_compact_bridge_test.go b/internal/runtime/executor/xai_executor_claude_compact_bridge_test.go
 new file mode 100644
-index 0000000..eaa7bc6
+index 00000000..85abf1d7
 --- /dev/null
 +++ b/internal/runtime/executor/xai_executor_claude_compact_bridge_test.go
 @@ -0,0 +1,318 @@
@@ -1051,7 +1051,7 @@ index 0000000..eaa7bc6
 +	}
 +}
 diff --git a/internal/runtime/executor/xai_executor_test.go b/internal/runtime/executor/xai_executor_test.go
-index 99b4610..2412a2b 100644
+index 99b4610a..2412a2b9 100644
 --- a/internal/runtime/executor/xai_executor_test.go
 +++ b/internal/runtime/executor/xai_executor_test.go
 @@ -1394,6 +1394,34 @@ func TestXAIExecutorComposerReusesClaudeCodeSession(t *testing.T) {
@@ -1089,8 +1089,89 @@ index 99b4610..2412a2b 100644
  func TestSanitizeXAIInputEncryptedContent_DropsInvalidReasoningBlob(t *testing.T) {
  	body := []byte(`{"model":"grok-4.3","input":[{"type":"reasoning","summary":[],"encrypted_content":"bad"},{"type":"reasoning","summary":[],"encrypted_content":"gAAAAABinvalid-gpt-shape"},{"role":"user","content":"hi"}]}`)
  	got := sanitizeXAIInputEncryptedContent(body)
+diff --git a/internal/util/provider.go b/internal/util/provider.go
+index ae25a631..c2235098 100644
+--- a/internal/util/provider.go
++++ b/internal/util/provider.go
+@@ -73,6 +73,43 @@ func GetProviderName(modelName string) []string {
+ 	return providers
+ }
+ 
++// modelNicknameAliases maps the short, human-facing nicknames used in prose
++// (e.g. the model glossary) to the fully-qualified model IDs that are actually
++// registered with a provider. Callers such as the Agent/subagent launcher may
++// pass a bare nickname like "terra" through as the model override; without this
++// table that name reaches provider resolution unqualified and 502s with
++// "unknown provider for model terra". Keep this in sync with the registered
++// custom model IDs in config.yaml.
++var modelNicknameAliases = map[string]string{
++	"luna":  "gpt-5.6-luna",
++	"terra": "gpt-5.6-terra",
++	"sol":   "gpt-5.6-sol",
++	"grok":  "grok-4.5",
++}
++
++// CanonicalModelName upgrades a bare model nickname to its fully-qualified,
++// provider-registered ID. It is suffix-aware (a thinking suffix like
++// "terra(8192)" is preserved) and case-insensitive on the base token. Any name
++// that is not a known nickname — including names that are already canonical or
++// belong to another provider — is returned unchanged, so this is safe to call
++// unconditionally at the top of request resolution.
++func CanonicalModelName(modelName string) string {
++	trimmed := strings.TrimSpace(modelName)
++	if trimmed == "" {
++		return modelName
++	}
++	base := trimmed
++	suffix := ""
++	if open := strings.LastIndex(trimmed, "("); open != -1 && strings.HasSuffix(trimmed, ")") {
++		base = trimmed[:open]
++		suffix = trimmed[open:]
++	}
++	if canonical, ok := modelNicknameAliases[strings.ToLower(strings.TrimSpace(base))]; ok {
++		return canonical + suffix
++	}
++	return modelName
++}
++
+ // ResolveAutoModel resolves the "auto" model name to an actual available model.
+ // It uses an empty handler type to get any available model from the registry.
+ //
+diff --git a/internal/util/provider_alias_test.go b/internal/util/provider_alias_test.go
+new file mode 100644
+index 00000000..da57dc91
+--- /dev/null
++++ b/internal/util/provider_alias_test.go
+@@ -0,0 +1,27 @@
++package util
++
++import "testing"
++
++func TestCanonicalModelName(t *testing.T) {
++	tests := []struct {
++		name  string
++		input string
++		want  string
++	}{
++		{name: "terra", input: "terra", want: "gpt-5.6-terra"},
++		{name: "uppercase alias", input: "SOL", want: "gpt-5.6-sol"},
++		{name: "suffix preserved", input: "luna(high)", want: "gpt-5.6-luna(high)"},
++		{name: "grok", input: "grok", want: "grok-4.5"},
++		{name: "canonical unchanged", input: "gpt-5.6-terra", want: "gpt-5.6-terra"},
++		{name: "unknown unchanged", input: "custom-model", want: "custom-model"},
++		{name: "empty unchanged", input: "", want: ""},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if got := CanonicalModelName(tt.input); got != tt.want {
++				t.Fatalf("CanonicalModelName(%q) = %q, want %q", tt.input, got, tt.want)
++			}
++		})
++	}
++}
 diff --git a/sdk/api/handlers/claude/code_handlers.go b/sdk/api/handlers/claude/code_handlers.go
-index e9bdd60..26f94a2 100644
+index e9bdd600..26f94a29 100644
 --- a/sdk/api/handlers/claude/code_handlers.go
 +++ b/sdk/api/handlers/claude/code_handlers.go
 @@ -156,9 +156,16 @@ func rewriteClaudeDDModelInBody(rawJSON []byte) []byte {
@@ -1114,7 +1195,7 @@ index e9bdd60..26f94a2 100644
  	}
  	sortClaudeModelsByDisplayName(models)
 diff --git a/sdk/api/handlers/claude/code_handlers_model_test.go b/sdk/api/handlers/claude/code_handlers_model_test.go
-index 1dc77d1..3ab080c 100644
+index 1dc77d10..90f9c91d 100644
 --- a/sdk/api/handlers/claude/code_handlers_model_test.go
 +++ b/sdk/api/handlers/claude/code_handlers_model_test.go
 @@ -64,6 +64,166 @@ func TestClaudeModelsResponseUsesConfiguredDisplayName(t *testing.T) {
@@ -1284,66 +1365,29 @@ index 1dc77d1..3ab080c 100644
  func TestRewriteClaudeDDModelInBody(t *testing.T) {
  	tests := []struct {
  		name      string
-diff --git a/internal/util/provider.go b/internal/util/provider.go
-index 0000000..0000001 100644
---- a/internal/util/provider.go
-+++ b/internal/util/provider.go
-@@ -68,11 +68,48 @@ func GetProviderName(modelName string) []string {
- 
- 	if len(providers) > 0 {
- 		return providers
- 	}
- 
- 	return providers
- }
- 
-+// modelNicknameAliases maps the short, human-facing nicknames used in prose
-+// (e.g. the model glossary) to the fully-qualified model IDs that are actually
-+// registered with a provider. Callers such as the Agent/subagent launcher may
-+// pass a bare nickname like "terra" through as the model override; without this
-+// table that name reaches provider resolution unqualified and 502s with
-+// "unknown provider for model terra". Keep this in sync with the registered
-+// custom model IDs in config.yaml.
-+var modelNicknameAliases = map[string]string{
-+	"luna":  "gpt-5.6-luna",
-+	"terra": "gpt-5.6-terra",
-+	"sol":   "gpt-5.6-sol",
-+	"grok":  "grok-4.5",
-+}
-+
-+// CanonicalModelName upgrades a bare model nickname to its fully-qualified,
-+// provider-registered ID. It is suffix-aware (a thinking suffix like
-+// "terra(8192)" is preserved) and case-insensitive on the base token. Any name
-+// that is not a known nickname — including names that are already canonical or
-+// belong to another provider — is returned unchanged, so this is safe to call
-+// unconditionally at the top of request resolution.
-+func CanonicalModelName(modelName string) string {
-+	trimmed := strings.TrimSpace(modelName)
-+	if trimmed == "" {
-+		return modelName
-+	}
-+	base := trimmed
-+	suffix := ""
-+	if open := strings.LastIndex(trimmed, "("); open != -1 && strings.HasSuffix(trimmed, ")") {
-+		base = trimmed[:open]
-+		suffix = trimmed[open:]
-+	}
-+	if canonical, ok := modelNicknameAliases[strings.ToLower(strings.TrimSpace(base))]; ok {
-+		return canonical + suffix
-+	}
-+	return modelName
-+}
-+
- // ResolveAutoModel resolves the "auto" model name to an actual available model.
- // It uses an empty handler type to get any available model from the registry.
- //
 diff --git a/sdk/api/handlers/handlers.go b/sdk/api/handlers/handlers.go
-index 0000000..0000001 100644
+index 92c1f46c..790b447a 100644
 --- a/sdk/api/handlers/handlers.go
 +++ b/sdk/api/handlers/handlers.go
-@@ -1580,6 +1580,10 @@ func (h *BaseAPIHandler) getRequestDetails(modelName string, allowImageModel bool
+@@ -1561,6 +1561,7 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
+ 		if normalizedModel == "" {
+ 			normalizedModel = strings.TrimSpace(originalRequestedModel)
+ 		}
++		normalizedModel = util.CanonicalModelName(normalizedModel)
+ 		if errMsg := h.validateImageOnlyModel(normalizedModel, allowImageModel); errMsg != nil {
+ 			return nil, "", errMsg
+ 		}
+@@ -1571,6 +1572,7 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
+ 		if routeDecision.Model != "" {
+ 			normalizedModel = routeDecision.Model
+ 		}
++		normalizedModel = util.CanonicalModelName(normalizedModel)
+ 		if errMsg := h.validateImageOnlyModel(normalizedModel, allowImageModel); errMsg != nil {
+ 			return nil, "", errMsg
+ 		}
+@@ -1580,6 +1582,10 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
  }
-
+ 
  func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowImageModel bool) (providers []string, normalizedModel string, err *interfaces.ErrorMessage) {
 +	// Upgrade a bare model nickname (e.g. "terra") to its provider-registered ID
 +	// (e.g. "gpt-5.6-terra") before resolution so both provider lookup and the
@@ -1352,45 +1396,12 @@ index 0000000..0000001 100644
  	resolvedModelName := modelName
  	initialSuffix := thinking.ParseSuffix(modelName)
  	if initialSuffix.ModelName == "auto" {
-diff --git a/internal/util/provider_alias_test.go b/internal/util/provider_alias_test.go
-new file mode 100644
-index 0000000..da57dc9
---- /dev/null
-+++ b/internal/util/provider_alias_test.go
-@@ -0,0 +1,27 @@
-+package util
-+
-+import "testing"
-+
-+func TestCanonicalModelName(t *testing.T) {
-+	tests := []struct {
-+		name  string
-+		input string
-+		want  string
-+	}{
-+		{name: "terra", input: "terra", want: "gpt-5.6-terra"},
-+		{name: "uppercase alias", input: "SOL", want: "gpt-5.6-sol"},
-+		{name: "suffix preserved", input: "luna(high)", want: "gpt-5.6-luna(high)"},
-+		{name: "grok", input: "grok", want: "grok-4.5"},
-+		{name: "canonical unchanged", input: "gpt-5.6-terra", want: "gpt-5.6-terra"},
-+		{name: "unknown unchanged", input: "custom-model", want: "custom-model"},
-+		{name: "empty unchanged", input: "", want: ""},
-+	}
-+
-+	for _, tt := range tests {
-+		t.Run(tt.name, func(t *testing.T) {
-+			if got := CanonicalModelName(tt.input); got != tt.want {
-+				t.Fatalf("CanonicalModelName(%q) = %q, want %q", tt.input, got, tt.want)
-+			}
-+		})
-+	}
-+}
 diff --git a/sdk/api/handlers/handlers_model_alias_test.go b/sdk/api/handlers/handlers_model_alias_test.go
 new file mode 100644
-index 0000000..0c44bcf
+index 00000000..b4306d65
 --- /dev/null
 +++ b/sdk/api/handlers/handlers_model_alias_test.go
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,89 @@
 +package handlers
 +
 +import (
@@ -1423,34 +1434,6 @@ index 0000000..0c44bcf
 +		t.Fatalf("getRequestDetails() model = %q, want %q", model, want)
 +	}
 +}
-diff --git a/sdk/api/handlers/handlers.go b/sdk/api/handlers/handlers.go
-index dfbe01c..790b447 100644
---- a/sdk/api/handlers/handlers.go
-+++ b/sdk/api/handlers/handlers.go
-@@ -1561,6 +1561,7 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
- 		if normalizedModel == "" {
- 			normalizedModel = strings.TrimSpace(originalRequestedModel)
- 		}
-+		normalizedModel = util.CanonicalModelName(normalizedModel)
- 		if errMsg := h.validateImageOnlyModel(normalizedModel, allowImageModel); errMsg != nil {
- 			return nil, "", errMsg
- 		}
-@@ -1571,6 +1572,7 @@ func (h *BaseAPIHandler) providersForExecution(modelName, originalRequestedModel
- 		if routeDecision.Model != "" {
- 			normalizedModel = routeDecision.Model
- 		}
-+		normalizedModel = util.CanonicalModelName(normalizedModel)
- 		if errMsg := h.validateImageOnlyModel(normalizedModel, allowImageModel); errMsg != nil {
- 			return nil, "", errMsg
- 		}
-diff --git a/sdk/api/handlers/handlers_model_alias_test.go b/sdk/api/handlers/handlers_model_alias_test.go
-index 0c44bcf..b4306d6 100644
---- a/sdk/api/handlers/handlers_model_alias_test.go
-+++ b/sdk/api/handlers/handlers_model_alias_test.go
-@@ -30,3 +30,60 @@ func TestGetRequestDetailsCanonicalizesModelNickname(t *testing.T) {
- 		t.Fatalf("getRequestDetails() model = %q, want %q", model, want)
- 	}
- }
 +
 +func TestProvidersForExecutionCanonicalizesModelNickname(t *testing.T) {
 +	handler := NewBaseAPIHandlers(&sdkconfig.SDKConfig{}, coreauth.NewManager(nil, nil, nil))
@@ -1508,3 +1491,140 @@ index 0c44bcf..b4306d6 100644
 +		})
 +	}
 +}
+diff --git a/sdk/translator/registry.go b/sdk/translator/registry.go
+index ad4d351d..4e14e404 100644
+--- a/sdk/translator/registry.go
++++ b/sdk/translator/registry.go
+@@ -1,6 +1,7 @@
+ package translator
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"sync"
+ 
+@@ -140,6 +141,44 @@ func (r *Registry) HasNonStreamResponseTransformer(from, to Format) bool {
+ 	return false
+ }
+ 
++func normalizeClaudeResponseModel(body []byte, model string, stream bool) []byte {
++	if model == "" {
++		return body
++	}
++
++	if !stream {
++		if gjson.GetBytes(body, "type").String() != "message" {
++			return body
++		}
++		updated, err := sjson.SetBytes(body, "model", model)
++		if err != nil {
++			log.Warnf("translator: failed to normalize model in Claude response: %v", err)
++			return body
++		}
++		return updated
++	}
++
++	jsonStart := bytes.IndexByte(body, '{')
++	jsonEnd := bytes.LastIndexByte(body, '}')
++	if jsonStart < 0 || jsonEnd < jsonStart {
++		return body
++	}
++	payload := body[jsonStart : jsonEnd+1]
++	if gjson.GetBytes(payload, "type").String() != "message_start" {
++		return body
++	}
++	updated, err := sjson.SetBytes(payload, "message.model", model)
++	if err != nil {
++		log.Warnf("translator: failed to normalize model in Claude stream: %v", err)
++		return body
++	}
++	out := make([]byte, 0, len(body)-len(payload)+len(updated))
++	out = append(out, body[:jsonStart]...)
++	out = append(out, updated...)
++	out = append(out, body[jsonEnd+1:]...)
++	return out
++}
++
+ // TranslateStream applies the registered streaming response translator.
+ func (r *Registry) TranslateStream(ctx context.Context, from, to Format, model string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
+ 	r.mu.RLock()
+@@ -168,10 +207,14 @@ func (r *Registry) TranslateStream(ctx context.Context, from, to Format, model s
+ 	if outputs == nil && !usedNativeTransform {
+ 		outputs = [][]byte{body}
+ 	}
+-	if hooks != nil {
+-		for i, output := range outputs {
+-			outputs[i] = hooks.NormalizeResponseAfter(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, output, true)
++	for i, output := range outputs {
++		if hooks != nil {
++			output = hooks.NormalizeResponseAfter(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, output, true)
++		}
++		if to == FormatClaude {
++			output = normalizeClaudeResponseModel(output, model, true)
+ 		}
++		outputs[i] = output
+ 	}
+ 	return outputs
+ }
+@@ -200,6 +243,9 @@ func (r *Registry) TranslateNonStream(ctx context.Context, from, to Format, mode
+ 	if hooks != nil {
+ 		body = hooks.NormalizeResponseAfter(ctx, from, to, model, originalRequestRawJSON, requestRawJSON, body, false)
+ 	}
++	if to == FormatClaude {
++		body = normalizeClaudeResponseModel(body, model, false)
++	}
+ 	return body
+ }
+ 
+diff --git a/sdk/translator/registry_test.go b/sdk/translator/registry_test.go
+index f154cb39..8c87a5cc 100644
+--- a/sdk/translator/registry_test.go
++++ b/sdk/translator/registry_test.go
+@@ -1,6 +1,7 @@
+ package translator
+ 
+ import (
++	"bytes"
+ 	"context"
+ 	"testing"
+ 
+@@ -228,6 +229,39 @@ func TestHasResponseTransformerChecksConcreteResponseKinds(t *testing.T) {
+ 	}
+ }
+ 
++func TestTranslateStream_NormalizesClaudeResponseModel(t *testing.T) {
++	r := NewRegistry()
++	provider := Format("provider")
++	r.Register(FormatClaude, provider, nil, ResponseTransform{
++		Stream: func(ctx context.Context, model string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) [][]byte {
++			return [][]byte{[]byte("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"provider-build\"}}\n\n")}
++		},
++	})
++
++	got := r.TranslateStream(context.Background(), provider, FormatClaude, "gateway-alias", nil, nil, nil, nil)
++	if len(got) != 1 {
++		t.Fatalf("output chunks = %d, want 1", len(got))
++	}
++	if model := gjson.GetBytes(got[0][bytes.IndexByte(got[0], '{'):], "message.model").String(); model != "gateway-alias" {
++		t.Fatalf("response model = %q, want gateway-alias; output=%s", model, got[0])
++	}
++}
++
++func TestTranslateNonStream_NormalizesClaudeResponseModel(t *testing.T) {
++	r := NewRegistry()
++	provider := Format("provider")
++	r.Register(FormatClaude, provider, nil, ResponseTransform{
++		NonStream: func(ctx context.Context, model string, originalRequestRawJSON, requestRawJSON, rawJSON []byte, param *any) []byte {
++			return []byte(`{"type":"message","model":"provider-build","content":[]}`)
++		},
++	})
++
++	got := r.TranslateNonStream(context.Background(), provider, FormatClaude, "gateway-alias", nil, nil, nil, nil)
++	if model := gjson.GetBytes(got, "model").String(); model != "gateway-alias" {
++		t.Fatalf("response model = %q, want gateway-alias; output=%s", model, got)
++	}
++}
++
+ func TestTranslateRequest_PluginTranslatorOnlyWhenNativeMissing(t *testing.T) {
+ 	from := Format("from")
+ 	to := Format("to")

@@ -1,6 +1,6 @@
 # Mockingbird
 
-Mockingbird freezes Claude Code at 2.1.207 and adds a local, isolated custom
+Mockingbird freezes Claude Code at 2.1.218 and adds a local, isolated custom
 model path backed by CLIProxyAPI. Native Claude models, Anthropic login,
 claude.ai connectors, and account features continue to use Claude Code's
 unchanged first-party transport.
@@ -51,12 +51,28 @@ the 500k window. xAI determines whether API compaction is separately metered.
 
 ## Requirements
 
-- Linux x86-64
+- Linux x86-64 or macOS Apple Silicon
 - Python 3.11+
 - Docker with Compose v2
-- an official local Claude Code 2.1.207 installation
+- an official local Claude Code 2.1.218 installation for the current platform
+- `rcodesign` 0.29.0 on macOS
+  (`cargo install apple-codesign --version 0.29.0 --locked`)
 - authorization to patch and run the software under the applicable licenses
   and law
+
+## Support matrix
+
+| Host | Architecture | Claude Code | Executable patch | Patched-copy signature | Status |
+| --- | --- | --- | --- | --- | --- |
+| Linux | x86-64 | 2.1.218 | ELF64 `.bun` section | No re-signing required | Supported and deterministically verified |
+| macOS | Apple Silicon (`arm64`) | 2.1.218 | Mach-O `__BUN,__bun` section | `rcodesign` 0.29.0 ad-hoc, hardened runtime, exact Bun entitlements | Supported and deterministically verified |
+| Linux | ARM64 | — | — | — | Unsupported; fails closed |
+| macOS | Intel (`x86-64`) | — | — | — | Unsupported; fails closed |
+| Windows | Any | — | — | — | Unsupported; fails closed |
+
+Each supported platform has an independent official-input hash, patch anchor
+table, deterministic output hash, and verifier. See
+[`claude/README.md`](claude/README.md) for the exact artifact contracts.
 
 Mockingbird is an independent interoperability project. It does not grant a
 license to Claude Code or provider services, and it does not bypass provider
@@ -112,8 +128,9 @@ Do not use this opt-in for channels downloaded from the internet.
 Existing installs under the exact former `~/aviary/runtime/cliproxyapi` path
 are migrated once when the new state directory does not yet exist.
 
-`install-claude` hash-gates the official binary, produces the patched binary
-locally, verifies the deterministic output hash, atomically installs
+`install-claude` selects the current platform contract, hash-gates the official
+binary, produces the patched binary locally, verifies the deterministic output
+hash, and atomically installs
 `claude-mockingbird` even while an older process is running, and keeps the
 untouched input available as `claude-official`. The normal
 `claude` command points to the Mockingbird launcher. Start a new Claude session
@@ -121,11 +138,19 @@ after installing a new patch because running processes retain their old code.
 Run `./bin/mockingbird uninstall-claude` to restore the preserved launcher and
 remove the deterministic patched copy.
 
+On macOS, changing the embedded module invalidates Anthropic's Developer ID
+signature. Mockingbird re-signs only the copied executable with a deterministic
+`rcodesign` 0.29.0 ad-hoc signature, preserving the hardened-runtime and
+JIT-related entitlements needed by Bun, then verifies that signature before
+installation. The untouched
+`claude-official` executable retains Anthropic's original signature.
+
 Mockingbird intentionally does not download Claude Code. With the native Linux
 installer layout it reads the user's existing
-`~/.local/share/claude/versions/2.1.207`; an alternate official location can be
+`~/.local/share/claude/versions/2.1.218`; the native macOS installer uses the
+same layout. An alternate official location can be
 passed as `./bin/mockingbird install-claude SOURCE`. Only the exact pinned
-2.1.207 SHA-256 is accepted.
+2.1.218 SHA-256 for the detected platform is accepted.
 
 Codex auth uses the device flow. xAI auth prints the no-browser OAuth flow from
 inside the one-shot container. Re-run either command whenever that provider's
@@ -139,12 +164,22 @@ credential needs refreshing.
 ./bin/mockingbird restart
 ./bin/mockingbird logs
 ./bin/mockingbird status
+./bin/mockingbird doctor
 ./bin/mockingbird uninstall-claude
 ```
 
 The proxy binds only to `127.0.0.1:8317`; remote management and the control
 panel are disabled. `DISABLE_UPDATES=1` in the generated launcher keeps Claude
 Code on the pinned build.
+
+`doctor` reports loopback proxy health, then opens a TCP connection from the
+running proxy container to port 443 on `chatgpt.com` and `api.x.ai`. It reads no
+credentials, sends no HTTP request, and makes no provider inference request.
+Each connection attempt is bounded inside the container, and the complete
+Docker command has a 20-second caller-side deadline so a wedged Docker daemon
+returns a clear nonzero result instead of hanging indefinitely. This outbound
+diagnostic is intentionally separate from the container healthcheck: a provider
+or internet outage should not restart an otherwise healthy local proxy.
 
 ## Verification
 
@@ -161,8 +196,73 @@ runs the Go tests (including all 30 GPT model/protocol/effort priority
 combinations and both native compaction bridges), and compiles the pinned
 server. Neither step makes a provider request.
 
+Release certification additionally requires both official platform inputs:
+
+```bash
+./bin/release-check \
+  /path/to/official/claude-2.1.218-darwin-arm64 \
+  /path/to/official/claude-2.1.218-linux-x64
+```
+
+The aggregate command runs on an Apple-silicon Mac because macOS verification
+requires Apple's `codesign`. It runs the complete source suite, patches and
+verifies each platform twice to prove deterministic output, requires every
+official and patched SHA-256, reruns the macOS patch through `mockingbird
+verify`, and builds and tests CLIProxyAPI. GitHub Actions separately runs the
+same artifact contract and executable startup check on native Linux x86-64 and
+macOS arm64 runners. Official and patched executables remain ephemeral and are
+never committed or uploaded as workflow artifacts.
+
+| Release gate | Linux x86-64 | macOS arm64 | Provider usage |
+| --- | --- | --- | --- |
+| Source, lifecycle, security, and version-contract tests | Required | Required | None |
+| Official-input hash and 28 exact patch anchors | Required | Required | None |
+| Deterministic output hash and structural verifier | Required | Required | None |
+| Native executable startup | Required | Required | None |
+| GPT-5.6 Sol end-to-end response | Required before release | Required before release | Consumes subscription usage |
+| CLIProxyAPI Go tests and image build | Required once per source commit | Required once per source commit | None |
+
+Before publishing a release, run one opt-in end-to-end request through a custom
+model as well. This exercises the lazily evaluated model schema and actual
+loopback transport that structural verification cannot reach. It consumes
+provider subscription usage:
+
+```bash
+MOCKINGBIRD_ALLOW_PROVIDER_SMOKE=1 python3 scripts/provider_smoke.py
+```
+
+The smoke runner makes one timeout-bounded Claude invocation and performs no
+script-level retries. It requires the exact response text and `gpt-5.6-sol` in
+reported model usage, and prints only a sanitized attestation rather than raw
+provider output. The upstream client or proxy may perform its own transport
+retry; the runner does not claim visibility into that internal behavior.
+
 See [claude/README.md](claude/README.md) for the bytecode patch contract and
+[RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md) for the sanitized certification
+record. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream licensing.
+
+## Changelog
+
+### 0.2.0 — 2026-07-23
+
+- Upgraded both supported client artifacts and the CLIProxy user agent to
+  Claude Code 2.1.218.
+- Added native macOS Apple Silicon patching with deterministic Mach-O parsing,
+  pinned `rcodesign` 0.29.0 ad-hoc hardened-runtime signing, exact entitlement
+  checks, and rollback to the untouched Anthropic executable.
+- Added automatic Linux x86-64 versus macOS arm64 contract selection with
+  independent official and patched hashes.
+- Updated the CLIProxy bridge to `7.2.71-custom.9`, including the pinned 2.1.218
+  client user agent, response-model normalization, and expanded translator
+  tests.
+- Added the bounded `doctor` health and provider-egress diagnostic.
+- Added native Linux and macOS artifact certification in GitHub Actions, a
+  strict local two-platform release command, deterministic double-patch checks,
+  foreign-platform schema rejection, live four-model catalog validation, and
+  version-generic binary exclusions.
+
+Earlier releases are available in the repository's Git tags.
 
 ## License and security
 

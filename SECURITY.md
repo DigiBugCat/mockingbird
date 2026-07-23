@@ -19,7 +19,7 @@ hashes.
 
 ## Pinned upstream risk
 
-Mockingbird pins Claude Code 2.1.207 and disables automatic updates in its
+Mockingbird pins Claude Code 2.1.218 and disables automatic updates in its
 launcher. It therefore does not automatically receive later upstream security
 fixes. Users must decide whether continued use of the pinned version is
 acceptable and should restore the official current client when it is not.
