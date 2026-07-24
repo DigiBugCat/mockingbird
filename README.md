@@ -1,6 +1,6 @@
 # Mockingbird
 
-Mockingbird freezes Claude Code at 2.1.218 and adds a local, isolated custom
+Mockingbird freezes Claude Code at 2.1.219 and adds a local, isolated custom
 model path backed by CLIProxyAPI. Native Claude models, Anthropic login,
 claude.ai connectors, and account features continue to use Claude Code's
 unchanged first-party transport.
@@ -34,6 +34,11 @@ The patched CLI adds a neutral model-routing ladder to the same shared
 environment guidance used by the main session and subagents. It describes
 Claude, GPT-5.6, and Grok by workload without changing any model's personality.
 
+Native Claude routing includes Claude Opus 5 (`claude-opus-5`) and the `opus`
+alias. These continue to use Claude Code's first-party Anthropic transport,
+stored login, account limits, and model capability metadata; they never pass
+through Mockingbird's custom-model proxy.
+
 GPT sessions keep Codex's 372k nominal / 353.4k effective context contract and
 begin automatic compaction at 334.8k. Claude's compaction request is bridged
 through Codex's unary `/responses/compact` endpoint first, then the compacted
@@ -54,7 +59,7 @@ the 500k window. xAI determines whether API compaction is separately metered.
 - Linux x86-64 or macOS Apple Silicon
 - Python 3.11+
 - Docker with Compose v2
-- an official local Claude Code 2.1.218 installation for the current platform
+- an official local Claude Code 2.1.219 installation for the current platform
 - `rcodesign` 0.29.0 on macOS
   (`cargo install apple-codesign --version 0.29.0 --locked`)
 - authorization to patch and run the software under the applicable licenses
@@ -64,8 +69,8 @@ the 500k window. xAI determines whether API compaction is separately metered.
 
 | Host | Architecture | Claude Code | Executable patch | Patched-copy signature | Status |
 | --- | --- | --- | --- | --- | --- |
-| Linux | x86-64 | 2.1.218 | ELF64 `.bun` section | No re-signing required | Supported and deterministically verified |
-| macOS | Apple Silicon (`arm64`) | 2.1.218 | Mach-O `__BUN,__bun` section | `rcodesign` 0.29.0 ad-hoc, hardened runtime, exact Bun entitlements | Supported and deterministically verified |
+| Linux | x86-64 | 2.1.219 | ELF64 `.bun` section | No re-signing required | Supported and deterministically verified |
+| macOS | Apple Silicon (`arm64`) | 2.1.219 | Mach-O `__BUN,__bun` section | `rcodesign` 0.29.0 ad-hoc, hardened runtime, exact Bun entitlements | Supported and deterministically verified |
 | Linux | ARM64 | — | — | — | Unsupported; fails closed |
 | macOS | Intel (`x86-64`) | — | — | — | Unsupported; fails closed |
 | Windows | Any | — | — | — | Unsupported; fails closed |
@@ -147,10 +152,10 @@ installation. The untouched
 
 Mockingbird intentionally does not download Claude Code. With the native Linux
 installer layout it reads the user's existing
-`~/.local/share/claude/versions/2.1.218`; the native macOS installer uses the
+`~/.local/share/claude/versions/2.1.219`; the native macOS installer uses the
 same layout. An alternate official location can be
 passed as `./bin/mockingbird install-claude SOURCE`. Only the exact pinned
-2.1.218 SHA-256 for the detected platform is accepted.
+2.1.219 SHA-256 for the detected platform is accepted.
 
 Codex auth uses the device flow. xAI auth prints the no-browser OAuth flow from
 inside the one-shot container. Re-run either command whenever that provider's
@@ -200,8 +205,8 @@ Release certification additionally requires both official platform inputs:
 
 ```bash
 ./bin/release-check \
-  /path/to/official/claude-2.1.218-darwin-arm64 \
-  /path/to/official/claude-2.1.218-linux-x64
+  /path/to/official/claude-2.1.219-darwin-arm64 \
+  /path/to/official/claude-2.1.219-linux-x64
 ```
 
 The aggregate command runs on an Apple-silicon Mac because macOS verification
@@ -243,6 +248,17 @@ record. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream licensing.
 
 ## Changelog
+
+### 0.2.1 — 2026-07-24
+
+- Upgraded both supported client artifacts and the CLIProxy user agent to
+  Claude Code 2.1.219.
+- Added and manually verified first-party Claude Opus 5 support using the exact
+  `claude-opus-5` model ID, including its 1M context window, active 64k output
+  limit, and embedded 128k upper-output contract.
+- Preserved first-party routing for every `claude-*` model ID and the native
+  `sonnet`, `opus`, `haiku`, and `fable` aliases, so future Claude model IDs do
+  not fall through to the custom-model proxy.
 
 ### 0.2.0 — 2026-07-23
 
