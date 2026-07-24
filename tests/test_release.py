@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import os
 import stat
 import subprocess
@@ -22,6 +23,8 @@ from mockingbird_cli import (
     DoctorError,
     default_runtime,
     doctor,
+    extract_api_key,
+    generated_launcher_target,
     installed_official_binary,
     legacy_runtime,
     main,
@@ -29,6 +32,7 @@ from mockingbird_cli import (
     patch_claude,
     platform_contract,
     proxy_health,
+    verify_live_catalog,
 )
 
 
@@ -689,6 +693,172 @@ class ReleaseTests(unittest.TestCase):
             "claude-mockingbird",
         ):
             self.assertIn(name, ignored)
+
+    def test_extract_api_key_recovers_the_first_loopback_key(self) -> None:
+        # Happy path: plain unquoted value under api-keys.
+        self.assertEqual(
+            extract_api_key("api-keys:\n  - loopback-secret\n"),
+            "loopback-secret",
+        )
+        # Comment lines preceding the first entry are explicitly allowed.
+        self.assertEqual(
+            extract_api_key(
+                "api-keys:\n"
+                "  # the loopback auth token gates the proxy\n"
+                "  # rotate via `mockingbird init`\n"
+                "  - commented-secret\n"
+            ),
+            "commented-secret",
+        )
+        # Single- and double-quoted values are unwrapped.
+        self.assertEqual(extract_api_key("api-keys:\n  - 'single-quoted'\n"), "single-quoted")
+        self.assertEqual(extract_api_key('api-keys:\n  - "double-quoted"\n'), "double-quoted")
+        # Only the first entry is recovered when several are present.
+        self.assertEqual(
+            extract_api_key("api-keys:\n  - first-key\n  - second-key\n"),
+            "first-key",
+        )
+        # The block need not be at the top of the document.
+        self.assertEqual(
+            extract_api_key("server:\n  host: 127.0.0.1\napi-keys:\n  - later-key\n"),
+            "later-key",
+        )
+
+    def test_extract_api_key_raises_when_absent(self) -> None:
+        for config in ("", "server:\n  host: 127.0.0.1\n", "api-keys:\n"):
+            with self.subTest(config=config):
+                with self.assertRaisesRegex(ValueError, "could not find the first api-keys entry"):
+                    extract_api_key(config)
+
+    def test_generated_launcher_target_parses_only_well_formed_exec_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            good = root / "good"
+            good.write_text('#!/bin/sh\nset -eu\nexec /opt/claude/2.1-mockingbird "$@"\n')
+            self.assertEqual(
+                generated_launcher_target(good),
+                Path("/opt/claude/2.1-mockingbird"),
+            )
+
+            # A quoted path with spaces still yields a single target.
+            spaced = root / "spaced"
+            spaced.write_text('#!/bin/sh\nexec "/opt/my claude/bin" "$@"\n')
+            self.assertEqual(generated_launcher_target(spaced), Path("/opt/my claude/bin"))
+
+            # Extra args between exec target and "$@" break the exact-3-field shape.
+            extra = root / "extra"
+            extra.write_text('#!/bin/sh\nexec /opt/claude/bin --flag "$@"\n')
+            self.assertIsNone(generated_launcher_target(extra))
+
+            # No exec line at all.
+            none = root / "none"
+            none.write_text('#!/bin/sh\necho hello\n')
+            self.assertIsNone(generated_launcher_target(none))
+
+            # An exec line that does not forward "$@" is not a generated launcher.
+            no_args = root / "no_args"
+            no_args.write_text('#!/bin/sh\nexec /opt/claude/bin\n')
+            self.assertIsNone(generated_launcher_target(no_args))
+
+            # A missing (non-file) launcher returns None.
+            self.assertIsNone(generated_launcher_target(root / "does-not-exist"))
+
+    def _run_verify_live_catalog(self, catalog: list[dict[str, object]]) -> str:
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = json.dumps({"data": catalog}).encode()
+
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = Path(temporary)
+            (runtime / "config.yaml").write_text("api-keys:\n  - loopback-secret\n")
+            with (
+                mock.patch("mockingbird_cli.RUNTIME", runtime),
+                mock.patch(
+                    "mockingbird_cli.urllib.request.urlopen",
+                    return_value=response,
+                ),
+                redirect_stdout(StringIO()) as stdout,
+            ):
+                verify_live_catalog()
+            return stdout.getvalue()
+
+    @staticmethod
+    def _valid_catalog() -> list[dict[str, object]]:
+        gpt = [
+            {
+                "id": model_id,
+                "max_input_tokens": 272000,
+                "max_tokens": 128000,
+                "default_effort": "medium",
+                "auto_compact_window": 272000 - 4200,
+            }
+            for model_id in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra")
+        ]
+        grok = {
+            "id": "grok-4.5",
+            "max_input_tokens": 500000,
+            "max_tokens": 65536,
+            "default_effort": "high",
+            "auto_compact_window": 433000,
+        }
+        return [*gpt, grok]
+
+    def test_verify_live_catalog_accepts_the_exact_four_model_catalog(self) -> None:
+        output = self._run_verify_live_catalog(self._valid_catalog())
+        self.assertIn("live_catalog=ok", output)
+
+    def test_verify_live_catalog_rejects_wrong_catalog_membership(self) -> None:
+        # Missing a required model.
+        missing = [item for item in self._valid_catalog() if item["id"] != "grok-4.5"]
+        with self.assertRaisesRegex(ValueError, "unexpected live custom-model catalog"):
+            self._run_verify_live_catalog(missing)
+
+        # An extra, unexpected model.
+        extra = self._valid_catalog()
+        extra.append(
+            {
+                "id": "gpt-5.6-nova",
+                "max_input_tokens": 272000,
+                "max_tokens": 128000,
+                "default_effort": "medium",
+                "auto_compact_window": 272000 - 4200,
+            }
+        )
+        with self.assertRaisesRegex(ValueError, "unexpected live custom-model catalog"):
+            self._run_verify_live_catalog(extra)
+
+    def test_verify_live_catalog_rejects_out_of_range_context(self) -> None:
+        catalog = self._valid_catalog()
+        for item in catalog:
+            if item["id"] == "gpt-5.6-sol":
+                item["max_input_tokens"] = 300000
+                item["auto_compact_window"] = 300000 - 4200
+        with self.assertRaisesRegex(ValueError, "unexpected gpt-5.6-sol context limit"):
+            self._run_verify_live_catalog(catalog)
+
+    def test_verify_live_catalog_rejects_wrong_auto_compact_window(self) -> None:
+        # GPT models pin auto_compact_window to max_input - 4200.
+        gpt_catalog = self._valid_catalog()
+        for item in gpt_catalog:
+            if item["id"] == "gpt-5.6-terra":
+                item["auto_compact_window"] = item["max_input_tokens"]
+        with self.assertRaisesRegex(ValueError, "unexpected gpt-5.6-terra runtime metadata"):
+            self._run_verify_live_catalog(gpt_catalog)
+
+        # grok-4.5 pins auto_compact_window to the fixed 433000.
+        grok_catalog = self._valid_catalog()
+        for item in grok_catalog:
+            if item["id"] == "grok-4.5":
+                item["auto_compact_window"] = 500000
+        with self.assertRaisesRegex(ValueError, "unexpected grok-4.5 runtime metadata"):
+            self._run_verify_live_catalog(grok_catalog)
+
+    def test_verify_live_catalog_requires_config_present(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            with mock.patch("mockingbird_cli.RUNTIME", Path(temporary)):
+                with self.assertRaisesRegex(ValueError, "config.yaml is missing"):
+                    verify_live_catalog()
 
 
 if __name__ == "__main__":
