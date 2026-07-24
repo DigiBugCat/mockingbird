@@ -8,7 +8,7 @@ the MIT License. The upstream `LICENSE` file is copied into the built image at
 
 Claude Code is an Anthropic product. Mockingbird does not distribute Claude
 Code or a patched Claude executable. Its patcher accepts only a locally
-installed official 2.1.218 executable for either Linux x86-64 or macOS Apple
+installed official 2.1.219 executable for either Linux x86-64 or macOS Apple
 Silicon with the pinned platform-specific SHA-256.
 Users are responsible for complying with applicable licenses and law.
 Running a patched client may be observable to Anthropic or other providers.

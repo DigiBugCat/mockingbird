@@ -484,7 +484,7 @@ class ReleaseTests(unittest.TestCase):
             ROOT / "claude" / f"patch_claude_{script_version}_selective.py"
         ).read_text()
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("Claude Haiku 4.5 < Sonnet 5 < Opus 4.8 < Fable 5", patcher)
+        self.assertIn("Claude Haiku 4.5 < Sonnet 5 < Opus 5 < Fable 5", patcher)
         self.assertIn("GPT-5.6 Luna < Terra < Sol", patcher)
         self.assertIn("token-efficient multi-step engineering/agentic tools:", patcher)
         self.assertIn('b"Grok 4.5; verify facts.', patcher)
@@ -665,14 +665,17 @@ class ReleaseTests(unittest.TestCase):
             script_version = VERSIONS["CLAUDE_CODE_VERSION"].replace(".", "_")
             patch_module = importlib.import_module(f"patch_claude_{script_version}")
             for platform_id in ("linux-x86_64", "darwin-arm64"):
-                replacements = [
-                    replacement
-                    for _, replacement in patch_module.PATCHES[platform_id]
+                patches = patch_module.PATCHES[platform_id]
+                enum_patches = [
+                    (before, replacement)
+                    for before, replacement in patches
+                    if before.endswith(b'.enum(["sonnet","opus","haiku","fable"])')
                 ]
                 with self.subTest(platform=platform_id):
-                    self.assertIn(b"b.string()", replacements)
-                    self.assertNotIn(b"E.string()", replacements)
-                    self.assertNotIn(b"v.string()", replacements)
+                    self.assertEqual(len(enum_patches), 1)
+                    before, replacement = enum_patches[0]
+                    validator = before.split(b".enum(", 1)[0]
+                    self.assertEqual(replacement, validator + b".string()")
         finally:
             sys.modules.pop(f"patch_claude_{script_version}", None)
             sys.path.remove(str(claude_dir))

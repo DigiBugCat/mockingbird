@@ -1,4 +1,4 @@
-# Claude Code 2.1.218 selective custom-model patch
+# Claude Code 2.1.219 selective custom-model patch
 
 Mockingbird patches a local copy of Claude Code's embedded Bun entry module. It
 does not distribute either the official or patched executable.
@@ -9,6 +9,9 @@ pinned version/hash below, and writes the patched copy on that machine.
 
 - Native `claude-*` models and the `sonnet`, `opus`, `haiku`, and `fable`
   aliases use Claude Code's original Anthropic URL and stored login.
+- Claude Opus 5 (`claude-opus-5`) is present in the pinned client and remains
+  on that native first-party path, with its 1M context window and 64k default /
+  128k upper output-token contract preserved.
 - Every other model ID uses `CLAUDE_CODE_CUSTOM_MODEL_BASE_URL` and
   `CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN`.
 - Custom model and capability discovery request raw model IDs, so context,
@@ -37,28 +40,28 @@ pinned version/hash below, and writes the patched copy on that machine.
 Pinned official inputs:
 
 ```text
-version: 2.1.218 Linux x86-64
-sha256: e12071751a9336b8af1012c103358ff04ac18f9aaff4a738cff7ba5cdfaf63f2
+version: 2.1.219 Linux x86-64
+sha256: 22cfd6f5b3061c0391ba84e9cf8c9deaa37783aac18b004d42ec061e98f00691
 
-version: 2.1.218 macOS arm64
-sha256: 71abaff59312c9a9b6a1d818365048b42e4e95cc521a823660eded3e0880d9b7
+version: 2.1.219 macOS arm64
+sha256: a8e806faaefac53c7a0f26523d8a45c60dbef3407b14ef990c75765d08febc82
 ```
 
 Deterministic patched outputs:
 
 ```text
-Linux x86-64: c62f507e04f0228793c5f22d4ca5ca56fea5a61bc198f0c4a19f0b3adbd2e7e0
-macOS arm64: d01d93118c521fc40321d5f67e9853242222ec94388fa0a7ea584fc5e6d36fb5
+Linux x86-64: 19edf6c0389647484e94b9b1ef7f12ca67a0c6d210b80bad4c1ad813272fd865
+macOS arm64: 06edbe98bbc42efd6f64cc333ec027aa17fcf257a231af9a394d7f550077cbfc
 ```
 
 Rebuild and verify directly:
 
 ```bash
-python3 patch_claude_2_1_218_selective.py \
-  ~/.local/share/claude/versions/2.1.218 \
-  /tmp/claude-2.1.218-mockingbird
-python3 verify_claude_2_1_218_selective.py \
-  /tmp/claude-2.1.218-mockingbird
+python3 patch_claude_2_1_219_selective.py \
+  ~/.local/share/claude/versions/2.1.219 \
+  /tmp/claude-2.1.219-mockingbird
+python3 verify_claude_2_1_219_selective.py \
+  /tmp/claude-2.1.219-mockingbird
 ```
 
 The patcher detects ELF x86-64 or thin Mach-O arm64, requires that platform's
