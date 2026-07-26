@@ -18,10 +18,11 @@ pinned version/hash below, and writes the patched copy on that machine.
   output, default-effort, and auto-compaction metadata attach to the actual
   selected model.
 - GPT models use the context limit currently advertised by the Codex model
-  registry (272k during the temporary rollback, 372k when restored). Their
-  auto-compaction window is derived from that live limit, so Claude Code adapts
-  without a Mockingbird release. The advertised 128k output value remains a
-  ceiling rather than becoming every request's default.
+  registry, which reports 372k as of 2026-07-25. Their auto-compaction window is
+  derived from that live limit (limit minus Codex's 4.2k reserve), so Claude Code
+  adapts without a Mockingbird release. The verifier accepts either 272k or 372k
+  because the provider has moved between them. The advertised 128k output value
+  remains a ceiling rather than becoming every request's default.
 - Grok 4.5 retains its 500k context and starts compaction at xAI's 400k
   model-specific watermark. Its OAuth compact leg uses the official xAI API,
   then the opaque result is summarized through the Grok Build inference path;
