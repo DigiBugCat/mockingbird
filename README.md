@@ -39,14 +39,20 @@ alias. These continue to use Claude Code's first-party Anthropic transport,
 stored login, account limits, and model capability metadata; they never pass
 through Mockingbird's custom-model proxy.
 
-GPT sessions keep Codex's 372k nominal / 353.4k effective context contract and
-begin automatic compaction at 334.8k. Claude's compaction request is bridged
+GPT sessions use whatever context limit the Codex model registry currently
+advertises rather than a pinned number, so the window tracks provider changes
+without a Mockingbird release. The proxy reports an `auto_compact_window` of
+that limit minus Codex's own 4.2k reserve, and Claude Code then subtracts its
+33k output/compaction reserve on top. At the 372k limit the registry currently
+advertises, that is a 367.8k reported window and a 334.8k effective compaction
+trigger. Claude's compaction request is bridged
 through Codex's unary `/responses/compact` endpoint first, then the compacted
 history is summarized through normal `/responses`; Claude still stores a plain
 text summary, so later switching to a native Claude model remains safe.
 
-Grok 4.5 exposes its 500k window and follows xAI's model-specific 80% policy,
-starting automatic compaction at 400k. With xAI OAuth, the compact leg uses the
+Grok 4.5 exposes its 500k window and follows xAI's model-specific 80% policy.
+The proxy reports a fixed 433k `auto_compact_window`, which lands on xAI's 400k
+threshold after Claude Code's same 33k reserve. With xAI OAuth, the compact leg uses the
 official `api.x.ai` endpoint and replays its opaque result through the ordinary
 Grok Build inference path for Claude's plaintext summary. The normal response
 leg is explicitly pinned to Grok 4.5 instead of the proxy's default model. If
@@ -197,8 +203,9 @@ or internet outage should not restart an otherwise healthy local proxy.
 and rebuilds the Claude patch in a temporary directory when the official input
 is installed. When the proxy is live it also asserts the exact four-model raw
 catalog. The Docker build applies the CLIProxy patch with `git apply --check`,
-runs the Go tests (including all 30 GPT model/protocol/effort priority
-combinations and both native compaction bridges), and compiles the pinned
+runs the Go tests (covering model-alias canonicalization, raw-ID catalog
+headers, derived compaction windows, response-model normalization, and both the
+Codex and xAI native compaction bridges), and compiles the pinned
 server. Neither step makes a provider request.
 
 Release certification additionally requires both official platform inputs:
