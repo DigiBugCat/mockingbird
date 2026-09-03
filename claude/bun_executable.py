@@ -105,6 +105,20 @@ def find_bun_section(data: mmap.mmap, kind: str | None = None) -> tuple[int, int
 
 
 def entry_module(data: mmap.mmap, kind: str | None = None) -> tuple[int, int, int]:
+    modules, entry_id = module_records(data, kind)
+    name, source, source_length, record = modules[entry_id]
+    if not (
+        name.endswith(b"/src/entrypoints/cli.js")
+        or name == b"/$bunfs/root/cli"
+    ):
+        raise ValueError(f"unexpected entry point {name!r}")
+    return source, source_length, record
+
+
+def module_records(
+    data: mmap.mmap, kind: str | None = None
+) -> tuple[list[tuple[bytes, int, int, int]], int]:
+    """Return every embedded Bun module and the entry-module index."""
     section, section_length = find_bun_section(data, kind)
     payload_length = struct.unpack_from("<Q", data, section)[0]
     payload = section + 8
@@ -119,13 +133,14 @@ def entry_module(data: mmap.mmap, kind: str | None = None) -> tuple[int, int, in
         raise ValueError("Bun offsets do not line up with the payload")
     if modules_length % MODULE_SIZE or entry_id >= modules_length // MODULE_SIZE:
         raise ValueError("invalid Bun module table")
-    record = payload + modules + entry_id * MODULE_SIZE
-    name_offset, name_length = struct.unpack_from("<II", data, record)
-    contents_offset, contents_length = struct.unpack_from("<II", data, record + 8)
-    name = data[payload + name_offset : payload + name_offset + name_length]
-    if not name.endswith(b"/src/entrypoints/cli.js"):
-        raise ValueError(f"unexpected entry point {name!r}")
-    return payload + contents_offset, contents_length, record
+    records = []
+    for index in range(modules_length // MODULE_SIZE):
+        record = payload + modules + index * MODULE_SIZE
+        name_offset, name_length = struct.unpack_from("<II", data, record)
+        contents_offset, contents_length = struct.unpack_from("<II", data, record + 8)
+        name = bytes(data[payload + name_offset : payload + name_offset + name_length])
+        records.append((name, payload + contents_offset, contents_length, record))
+    return records, entry_id
 
 
 def patch_copy(source: Path, output: Path, patches: tuple[tuple[bytes, bytes], ...]) -> None:
@@ -133,19 +148,37 @@ def patch_copy(source: Path, output: Path, patches: tuple[tuple[bytes, bytes], .
     os.chmod(output, output.stat().st_mode | 0o111)
     with output.open("r+b") as handle, mmap.mmap(handle.fileno(), 0) as data:
         kind = executable_kind(data)
-        source_start, source_length, record = entry_module(data, kind)
-        source_end = source_start + source_length
-        embedded = bytes(data[source_start:source_end])
+        modules, _ = module_records(data, kind)
+        modified: dict[int, bytes] = {}
         for before, replacement in patches:
-            count = embedded.count(before)
-            if count != 1:
+            hits = []
+            for index, (_, source_start, source_length, _) in enumerate(modules):
+                embedded = modified.get(index)
+                if embedded is None:
+                    embedded = bytes(data[source_start : source_start + source_length])
+                count = embedded.count(before)
+                if count:
+                    hits.append((index, count))
+            count = sum(item[1] for item in hits)
+            if count != 1 or len(hits) != 1:
                 raise ValueError(f"expected one occurrence of {before!r}, found {count}")
-            embedded = embedded.replace(before, replacement, 1)
-        if len(embedded) > source_length:
-            raise ValueError(f"patched source exceeds its Bun span by {len(embedded) - source_length} bytes")
-        embedded += b" " * (source_length - len(embedded))
-        data[source_start:source_end] = embedded
-        struct.pack_into("<II", data, record + 24, 0, 0)
+            index = hits[0][0]
+            _, source_start, source_length, _ = modules[index]
+            embedded = modified.get(index)
+            if embedded is None:
+                embedded = bytes(data[source_start : source_start + source_length])
+            modified[index] = embedded.replace(before, replacement, 1)
+        for index, embedded in modified.items():
+            name, source_start, source_length, record = modules[index]
+            source_end = source_start + source_length
+            if len(embedded) > source_length:
+                raise ValueError(
+                    f"patched module {name!r} exceeds its Bun span by "
+                    f"{len(embedded) - source_length} bytes"
+                )
+            embedded += b" " * (source_length - len(embedded))
+            data[source_start:source_end] = embedded
+            struct.pack_into("<II", data, record + 24, 0, 0)
         data.flush()
 
 

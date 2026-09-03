@@ -85,6 +85,7 @@ def _selective_patches(kind: str) -> tuple[tuple[bytes, bytes], ...]:
     ).encode()
 
     return (
+        (b"Math.min(16,Math.max(2,e-2))", b"32"),
         (advice_before, advice_after),
         (gateway_before, gateway_after),
         (

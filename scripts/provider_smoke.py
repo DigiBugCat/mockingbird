@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run one explicitly authorized, no-retry GPT smoke request."""
+"""Run one explicitly authorized, no-retry GPT none-effort smoke request."""
 
 from __future__ import annotations
 
@@ -113,13 +113,14 @@ def main() -> None:
         "-p",
         "--model",
         MODEL,
+        "--effort",
+        "none",
         "--output-format",
         "json",
         PROMPT,
     ]
     if arguments.docker_linux_artifact:
-        runtime = RUNTIME
-        client_env = runtime / "client.env"
+        client_env = RUNTIME / "client.env"
         if not arguments.docker_linux_artifact.is_file():
             raise SystemExit(
                 f"Linux smoke artifact is absent at {arguments.docker_linux_artifact}"
@@ -158,9 +159,9 @@ def main() -> None:
             "/bin/bash",
             "-c",
             (
-                "mkdir -p \"$HOME\"; set -a; . /client.env; set +a; "
+                'mkdir -p "$HOME"; set -a; . /client.env; set +a; '
                 "export CLAUDE_CODE_CUSTOM_MODEL_BASE_URL="
-                "http://host.docker.internal:8317; exec /claude \"$@\""
+                'http://host.docker.internal:8317; exec /claude "$@"'
             ),
             "mockingbird-linux-smoke",
             *claude_arguments,
@@ -213,7 +214,7 @@ def main() -> None:
         ) from error
 
     print(
-        f"provider_smoke=ok model={MODEL} result={MARKER} "
+        f"provider_smoke=ok model={MODEL} effort=none result={MARKER} "
         f"timeout={TIMEOUT_SECONDS}s retries=0"
     )
 

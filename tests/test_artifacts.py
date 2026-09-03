@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import http.server
+import json
 import os
 import platform
+import socketserver
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -35,6 +39,93 @@ def native_platform_id() -> str | None:
     if system == "darwin" and machine in {"arm64", "aarch64"}:
         return "darwin-arm64"
     return None
+
+
+def run_none_effort_request(
+    artifact: Path, model: str
+) -> tuple[list[dict[str, object]], subprocess.CompletedProcess[str]]:
+    captured: list[dict[str, object]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            body = json.dumps({"data": [{"id": model}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_POST(self) -> None:
+            length = int(self.headers.get("Content-Length", "0"))
+            captured.append(json.loads(self.rfile.read(length)))
+            body = json.dumps(
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "invalid_request_error",
+                        "message": "request captured",
+                    },
+                }
+            ).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with (
+        socketserver.TCPServer(("127.0.0.1", 0), Handler) as server,
+        tempfile.TemporaryDirectory(prefix="mockingbird-none-effort-home-") as home,
+    ):
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            environment = {
+                "HOME": home,
+                "PATH": os.environ["PATH"],
+                "LANG": "C.UTF-8",
+                "DISABLE_UPDATES": "1",
+                "CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS": "1",
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            }
+            endpoint = f"http://127.0.0.1:{server.server_address[1]}"
+            if model.startswith("claude-") or model == "fable":
+                environment.update(
+                    ANTHROPIC_BASE_URL=endpoint,
+                    ANTHROPIC_AUTH_TOKEN="local-test-token",
+                )
+            else:
+                environment.update(
+                    CLAUDE_CODE_CUSTOM_MODEL_BASE_URL=endpoint,
+                    CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN="local-test-token",
+                    CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY="1",
+                )
+            completed = subprocess.run(
+                [
+                    str(artifact),
+                    "-p",
+                    "--model",
+                    model,
+                    "--effort",
+                    "none",
+                    "--output-format",
+                    "json",
+                    "Reply with ok.",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=environment,
+                timeout=30,
+            )
+        finally:
+            server.shutdown()
+            worker.join()
+
+    return captured, completed
 
 
 class ArtifactTests(unittest.TestCase):
@@ -110,7 +201,64 @@ class ArtifactTests(unittest.TestCase):
                         )
                         self.assertEqual(
                             startup.stdout.strip(),
-                            f"{VERSIONS['CLAUDE_CODE_VERSION']} (Claude Code)",
+                            f"{VERSIONS['CLAUDE_CODE_VERSION']}m (Claude Code)",
+                        )
+                        help_text = subprocess.run(
+                            [str(outputs[0]), "--help"],
+                            check=True,
+                            capture_output=True,
+                            text=True,
+                            timeout=30,
+                        ).stdout
+                        self.assertIn(
+                            "(none, low, medium, high, xhigh, max)",
+                            help_text,
+                        )
+                        captured, completed = run_none_effort_request(
+                            outputs[0], "gpt-5.6-sol"
+                        )
+                        self.assertNotEqual(completed.returncode, 0)
+                        self.assertEqual(len(captured), 1)
+                        request = captured[0]
+                        self.assertEqual(request["model"], "gpt-5.6-sol")
+                        self.assertEqual(request["thinking"], {"type": "disabled"})
+                        self.assertNotIn("output_config", request)
+
+                        with tempfile.TemporaryDirectory(
+                            prefix="mockingbird-effort-help-home-"
+                        ) as home:
+                            environment = {
+                                "HOME": home,
+                                "PATH": os.environ["PATH"],
+                                "LANG": "C.UTF-8",
+                                "DISABLE_UPDATES": "1",
+                                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+                            }
+                            supported_help = subprocess.run(
+                                [
+                                    str(outputs[0]),
+                                    "-p",
+                                    "--model",
+                                    "gpt-5.6-sol",
+                                    "/effort help",
+                                    "--output-format",
+                                    "text",
+                                ],
+                                check=True,
+                                capture_output=True,
+                                text=True,
+                                env={
+                                    **environment,
+                                    "CLAUDE_CODE_CUSTOM_MODEL_BASE_URL": (
+                                        "http://127.0.0.1:9"
+                                    ),
+                                    "CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN": "local",
+                                },
+                                timeout=30,
+                            ).stdout
+                        self.assertIn(
+                            "Usage: /effort [none|low|medium|high|xhigh|max",
+                            supported_help,
                         )
 
 

@@ -1,6 +1,6 @@
 # Mockingbird
 
-Mockingbird freezes Claude Code at 2.1.219 and adds a local, isolated custom
+Mockingbird freezes Claude Code at 2.1.259 and adds a local, isolated custom
 model path backed by CLIProxyAPI. Native Claude models, Anthropic login,
 claude.ai connectors, and account features continue to use Claude Code's
 unchanged first-party transport.
@@ -19,13 +19,13 @@ The custom picker contains:
 
 | Model | Best for | Effort | Default | Tier |
 | --- | --- | --- | --- | --- |
-| `gpt-5.6-luna` | Bounded, repeatable, high-volume work | low, medium, high, xhigh, max | medium | priority |
-| `gpt-5.6-terra` | Everyday coding, debugging, and tool use | low, medium, high, xhigh, max | medium | priority |
-| `gpt-5.6-sol` | Complex, ambiguous, or polished high-value work | low, medium, high, xhigh, max | medium | priority |
-| `grok-4.5` | Fast multi-step engineering and agentic tool use | low, medium, high | high | provider default |
+| `gpt-5.6-luna` | Bounded, repeatable, high-volume work | none, low, medium, high, xhigh, max | medium | priority |
+| `gpt-5.6-sol` | Complex, ambiguous, or polished high-value work | none, low, medium, high, xhigh, max | medium | priority |
+| `grok-4.5` | Fast multi-step engineering and agentic tool use | none, low, medium, high | high | provider default |
 
 `/model` selects the main-session model. Agent model fields accept any of the
-same IDs, and built-in Explore inherits a custom GPT/Grok parent. GPT priority
+same IDs. Built-in Explore is pinned to GPT-5.6 Luna at `max`; Terra is excluded
+from the catalog and priority policy. GPT priority
 service is applied independently of the selected effort, including internal
 compaction traffic. Ultracode remains Claude Code's xhigh-plus-delegation
 workflow.
@@ -39,13 +39,10 @@ alias. These continue to use Claude Code's first-party Anthropic transport,
 stored login, account limits, and model capability metadata; they never pass
 through Mockingbird's custom-model proxy.
 
-GPT sessions use whatever context limit the Codex model registry currently
-advertises rather than a pinned number, so the window tracks provider changes
-without a Mockingbird release. The proxy reports an `auto_compact_window` of
-that limit minus Codex's own 4.2k reserve, and Claude Code then subtracts its
-33k output/compaction reserve on top. At the 372k limit the registry currently
-advertises, that is a 367.8k reported window and a 334.8k effective compaction
-trigger. Claude's compaction request is bridged
+GPT sessions expose a fixed 500k input window. The proxy reports an
+`auto_compact_window` of 495.8k after Codex's 4.2k reserve, and Claude Code then
+subtracts its 33k output/compaction reserve for a 462.8k effective trigger.
+Claude's compaction request is bridged
 through Codex's unary `/responses/compact` endpoint first, then the compacted
 history is summarized through normal `/responses`; Claude still stores a plain
 text summary, so later switching to a native Claude model remains safe.
@@ -65,7 +62,7 @@ the 500k window. xAI determines whether API compaction is separately metered.
 - Linux x86-64 or macOS Apple Silicon
 - Python 3.11+
 - Docker with Compose v2
-- an official local Claude Code 2.1.219 installation for the current platform
+- an official local Claude Code 2.1.259 installation for the current platform
 - `rcodesign` 0.29.0 on macOS
   (`cargo install apple-codesign --version 0.29.0 --locked`)
 - authorization to patch and run the software under the applicable licenses
@@ -75,14 +72,14 @@ the 500k window. xAI determines whether API compaction is separately metered.
 
 | Host | Architecture | Claude Code | Executable patch | Patched-copy signature | Status |
 | --- | --- | --- | --- | --- | --- |
-| Linux | x86-64 | 2.1.219 | ELF64 `.bun` section | No re-signing required | Supported and deterministically verified |
-| macOS | Apple Silicon (`arm64`) | 2.1.219 | Mach-O `__BUN,__bun` section | `rcodesign` 0.29.0 ad-hoc, hardened runtime, exact Bun entitlements | Supported and deterministically verified |
+| macOS | Apple Silicon (`arm64`) | 2.1.259 | Mach-O `__BUN,__bun` section | `rcodesign` 0.29.0 ad-hoc, hardened runtime, exact Bun entitlements | Supported and deterministically verified |
+| Linux | x86-64 | 2.1.259 | ELF64 `.bun` section | No re-signing required | Supported and deterministically verified |
 | Linux | ARM64 | — | — | — | Unsupported; fails closed |
 | macOS | Intel (`x86-64`) | — | — | — | Unsupported; fails closed |
 | Windows | Any | — | — | — | Unsupported; fails closed |
 
-Each supported platform has an independent official-input hash, patch anchor
-table, deterministic output hash, and verifier. See
+Each supported platform has an independent official-input hash, 43-anchor
+multi-module patch table, deterministic output hash, and structural verifier. See
 [`claude/README.md`](claude/README.md) for the exact artifact contracts.
 
 Mockingbird is an independent interoperability project. It does not grant a
@@ -156,12 +153,11 @@ JIT-related entitlements needed by Bun, then verifies that signature before
 installation. The untouched
 `claude-official` executable retains Anthropic's original signature.
 
-Mockingbird intentionally does not download Claude Code. With the native Linux
-installer layout it reads the user's existing
-`~/.local/share/claude/versions/2.1.219`; the native macOS installer uses the
-same layout. An alternate official location can be
+Mockingbird intentionally does not download Claude Code. On both supported
+platforms it reads the user's existing
+`~/.local/share/claude/versions/2.1.259`. An alternate official location can be
 passed as `./bin/mockingbird install-claude SOURCE`. Only the exact pinned
-2.1.219 SHA-256 for the detected platform is accepted.
+2.1.259 SHA-256 for the detected platform is accepted.
 
 Codex auth uses the device flow. xAI auth prints the no-browser OAuth flow from
 inside the one-shot container. Re-run either command whenever that provider's
@@ -201,19 +197,19 @@ or internet outage should not restart an otherwise healthy local proxy.
 
 `verify` runs the source/runtime boundary tests, validates the Compose model,
 and rebuilds the Claude patch in a temporary directory when the official input
-is installed. When the proxy is live it also asserts the exact four-model raw
+is installed. When the proxy is live it also asserts the exact three-model raw
 catalog. The Docker build applies the CLIProxy patch with `git apply --check`,
 runs the Go tests (covering model-alias canonicalization, raw-ID catalog
 headers, derived compaction windows, response-model normalization, and both the
 Codex and xAI native compaction bridges), and compiles the pinned
 server. Neither step makes a provider request.
 
-Release certification additionally requires both official platform inputs:
+Release certification requires both official platform inputs:
 
 ```bash
 ./bin/release-check \
-  /path/to/official/claude-2.1.219-darwin-arm64 \
-  /path/to/official/claude-2.1.219-linux-x64
+  /path/to/official/claude-2.1.259-darwin-arm64 \
+  /path/to/official/claude-2.1.259-linux-x64
 ```
 
 The aggregate command runs on an Apple-silicon Mac because macOS verification
@@ -228,10 +224,10 @@ never committed or uploaded as workflow artifacts.
 | Release gate | Linux x86-64 | macOS arm64 | Provider usage |
 | --- | --- | --- | --- |
 | Source, lifecycle, security, and version-contract tests | Required | Required | None |
-| Official-input hash and 28 exact patch anchors | Required | Required | None |
+| Official-input hash and 43 exact patch anchors | Required | Required | None |
 | Deterministic output hash and structural verifier | Required | Required | None |
 | Native executable startup | Required | Required | None |
-| GPT-5.6 Sol end-to-end response | Required before release | Required before release | Consumes subscription usage |
+| GPT-5.6 Sol `none`-effort end-to-end response | Required before release | Required before release | Consumes subscription usage |
 | CLIProxyAPI Go tests and image build | Required once per source commit | Required once per source commit | None |
 
 Before publishing a release, run one opt-in end-to-end request through a custom
@@ -243,18 +239,72 @@ provider subscription usage:
 MOCKINGBIRD_ALLOW_PROVIDER_SMOKE=1 python3 scripts/provider_smoke.py
 ```
 
-The smoke runner makes one timeout-bounded Claude invocation and performs no
-script-level retries. It requires the exact response text and `gpt-5.6-sol` in
-reported model usage, and prints only a sanitized attestation rather than raw
-provider output. The upstream client or proxy may perform its own transport
-retry; the runner does not claim visibility into that internal behavior.
+The smoke runner explicitly selects `--effort none`, makes one timeout-bounded
+Claude invocation, and performs no script-level retries. It requires the exact
+response text and `gpt-5.6-sol` in reported model usage, and prints only a
+sanitized attestation rather than raw provider output. The upstream client or
+proxy may perform its own transport retry; the runner does not claim visibility
+into that internal behavior.
 
 See [claude/README.md](claude/README.md) for the bytecode patch contract and
 [RELEASE_EVIDENCE.md](RELEASE_EVIDENCE.md) for the sanitized certification
 record. See
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for upstream licensing.
 
+`install-claude` atomically replaces the patched executable on disk. Any
+Claude process that was already running keeps its previously mapped executable
+inode and must be exited and relaunched before it can use the new patch.
+
 ## Changelog
+
+### 0.2.6 — 2026-09-03
+
+- Ported the full custom transport and capability patch, including explicit
+  `none` effort, to Claude Code 2.1.259 on Linux x86-64 and macOS Apple
+  Silicon. This was a semantic re-derivation against each platform's new
+  minified Bun graph, not a version or identifier bump. Linux's official and
+  deterministic patched SHA-256 values are
+  `f7dd62ae415378018cd21dd950eb3bac174ab085830304d3b8b098146bfd47b6`
+  and `ccb2f2aac65be9b220af53d05466bc9902708d5ff11b4418f521844218011234`;
+  macOS's are
+  `884baa38fe1a624be25c4a91568bf5a08b5cf4e7d7acf29b7760e3525d964898`
+  and `017a1d509561cfb949e2af8defa5aad84badf69333e83a1341ad97c3b6533e09`.
+- Preserved native Claude first-party transport, isolated custom-model
+  transport, raw-ID discovery, capability metadata, and the explicit disabled-
+  thinking behavior for `none`. The CLIProxy bridge now requires the exact
+  `claude-cli/2.1.259` user-agent contract.
+- Linux deterministic double patching, structural verification, amd64 Ubuntu
+  startup (`2.1.259m`) and controlled GPT-5.6 Sol `none` request shaping pass.
+  The 38-test source/full suite
+  passes with both pinned artifacts on Apple Silicon and under a
+  `linux/amd64` container, with no skips. The final bounded provider-backed
+  GPT-5.6 Sol smoke passed with `--effort none`, the exact expected result,
+  positive token usage, and no script-level retry.
+
+### 0.2.2 — 2026-07-26
+
+- Upgraded both supported client artifacts and the CLIProxy user agent to
+  Claude Code 2.1.220 and moved the proxy image to the distinct
+  `7.2.71-custom.10` tag. The port was a pure identifier remap; no proxy patch
+  logic changed. Every replacement identifier was re-derived from the 2.1.220
+  binaries rather than carried over by name, because the minifier reuses names
+  across releases for unrelated functions. The new image tag prevents `up`
+  from reusing a same-tag 2.1.219 bridge with the wrong exact user-agent gate.
+- Added a capability-aware `none` effort level. Models that support disabled
+  thinking expose it through `--effort`, `/effort`, and the six-position
+  slider, and Workflow `agent()` calls document it as an explicit option;
+  models such as Fable 5 that require thinking omit it and reject a forced
+  `none` locally before any provider request. Selecting it sends an explicit
+  disabled-thinking signal and omits `output_config` entirely.
+  Upstream resolves effort and thinking independently, so it can emit
+  `thinking:{type:"disabled"}` alongside `output_config.effort:"xhigh"`, which
+  Claude Opus 5 rejects with a 400. The loopback bridge preserves the disabled
+  signal as provider-native `reasoning.effort:"none"` instead of falling back
+  to its normal medium default.
+- Corrected Workflow subagent token accounting to call the message-history
+  usage aggregator rather than an unrelated model-name threshold helper. The
+  wrong minified identifier allowed the provider response to succeed, then
+  crashed finalization at `toLowerCase()` before writing the journal result.
 
 ### 0.2.1 — 2026-07-24
 
@@ -282,7 +332,7 @@ record. See
 - Added the bounded `doctor` health and provider-egress diagnostic.
 - Added native Linux and macOS artifact certification in GitHub Actions, a
   strict local two-platform release command, deterministic double-patch checks,
-  foreign-platform schema rejection, live four-model catalog validation, and
+  foreign-platform schema rejection, live three-model catalog validation, and
   version-generic binary exclusions.
 
 Earlier releases are available in the repository's Git tags.

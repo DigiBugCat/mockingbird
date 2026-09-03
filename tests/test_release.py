@@ -119,11 +119,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(darwin["id"], "darwin-arm64")
         self.assertNotEqual(linux["official_sha256"], darwin["official_sha256"])
         script_version = VERSIONS["CLAUDE_CODE_VERSION"].replace(".", "_")
-        self.assertEqual(linux["patcher"], f"patch_claude_{script_version}_selective.py")
+        self.assertEqual(
+            linux["patcher"], f"patch_claude_{script_version}_selective.py"
+        )
+        self.assertEqual(
+            darwin["patcher"], f"patch_claude_{script_version}_selective.py"
+        )
         self.assertEqual(darwin["verifier"], f"verify_claude_{script_version}_selective.py")
 
     def test_platform_contract_rejects_unpinned_hosts(self) -> None:
-        for system, machine in (("Darwin", "x86_64"), ("Linux", "arm64"), ("Windows", "AMD64")):
+        for system, machine in (
+            ("Darwin", "x86_64"),
+            ("Linux", "arm64"),
+            ("Windows", "AMD64"),
+        ):
             with self.subTest(system=system, machine=machine):
                 with self.assertRaisesRegex(RuntimeError, "unsupported platform"):
                     platform_contract(system, machine)
@@ -342,7 +351,8 @@ class ReleaseTests(unittest.TestCase):
             ):
                 from mockingbird_cli import install_claude
 
-                install_claude(str(new_source))
+                with redirect_stdout(StringIO()) as stdout:
+                    install_claude(str(new_source))
 
             self.assertEqual(
                 (local_bin / "claude-official").resolve(),
@@ -351,6 +361,11 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual((local_bin / "claude").resolve(), launcher.resolve())
             self.assertIn(str(new_source.parent / f"{VERSIONS['CLAUDE_CODE_VERSION']}-mockingbird"), launcher.read_text())
             self.assertFalse(old_patched.exists())
+            self.assertIn("restart_required=true", stdout.getvalue())
+            self.assertIn(
+                "does not replace code already mapped into memory",
+                stdout.getvalue(),
+            )
 
     def test_installer_resolves_symlink_source_for_install_and_uninstall(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -470,10 +485,12 @@ class ReleaseTests(unittest.TestCase):
 
     def test_catalog_and_priority_policy_are_exact(self) -> None:
         template = (ROOT / "config" / "config.yaml.template").read_text()
-        for model in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"):
+        for model in ("gpt-5.6-luna", "gpt-5.6-sol"):
             self.assertEqual(template.count(f'name: "{model}"'), 2)
-        self.assertEqual(template.count('protocol: "codex"'), 3)
-        self.assertEqual(template.count('protocol: "openai-response"'), 3)
+        self.assertEqual(template.count('name: "gpt-5.6-terra"'), 0)
+        self.assertIn('    - "gpt-5.6-terra"', template)
+        self.assertEqual(template.count('protocol: "codex"'), 2)
+        self.assertEqual(template.count('protocol: "openai-response"'), 2)
         self.assertEqual(template.count('service_tier: "priority"'), 2)
         self.assertIn('    - "gpt-5.3-codex-spark"', template)
         self.assertNotIn('name: "gpt-5.3-codex-spark"', template)
@@ -483,14 +500,17 @@ class ReleaseTests(unittest.TestCase):
         patcher = (
             ROOT / "claude" / f"patch_claude_{script_version}_selective.py"
         ).read_text()
+        patcher += (
+            ROOT / "claude" / f"patch_claude_{script_version}.py"
+        ).read_text()
         readme = (ROOT / "README.md").read_text()
-        self.assertIn("Claude Haiku 4.5 < Sonnet 5 < Opus 5 < Fable 5", patcher)
-        self.assertIn("GPT-5.6 Luna < Terra < Sol", patcher)
-        self.assertIn("token-efficient multi-step engineering/agentic tools:", patcher)
-        self.assertIn('b"Grok 4.5; verify facts.', patcher)
-        for model in ("gpt-5.6-luna", "gpt-5.6-terra", "gpt-5.6-sol", "grok-4.5"):
+        self.assertIn('model:"gpt-5.6-luna",effort:"max"', patcher)
+        self.assertIn('case"none":return"Off"', patcher)
+        self.assertIn('none:"Off"', patcher)
+        for model in ("gpt-5.6-luna", "gpt-5.6-sol", "grok-4.5"):
             self.assertIn(model, patcher)
             self.assertIn(model, readme)
+        self.assertIn("Terra is excluded", readme)
 
     def test_release_has_no_runtime_credentials_or_binaries(self) -> None:
         forbidden = {
@@ -572,7 +592,10 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("Use at your own risk", readme)
         self.assertIn("does not attempt to hide changes", readme)
         self.assertIn("does not attempt to evade detection", notices)
-        self.assertIn("does not automatically receive later upstream security", security)
+        self.assertIn(
+            "does not automatically receive later upstream security",
+            security.replace("\n", " "),
+        )
 
     def test_public_version_and_support_matrix_match_the_release_contract(self) -> None:
         version = VERSIONS["CLAUDE_CODE_VERSION"]
@@ -586,9 +609,16 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(f"| Linux | x86-64 | {version} |", readme)
         self.assertIn(f"| macOS | Apple Silicon (`arm64`) | {version} |", readme)
         self.assertIn(f"### {release} —", readme)
-        self.assertIn(f"# Claude Code {version} selective custom-model patch", claude_readme)
+        self.assertIn(f"## {version} (current, Linux x86-64 and macOS arm64)", claude_readme)
+        for key in (
+            "CLAUDE_CODE_LINUX_X64_OFFICIAL_SHA256",
+            "CLAUDE_CODE_LINUX_X64_PATCHED_SHA256",
+            "CLAUDE_CODE_DARWIN_ARM64_OFFICIAL_SHA256",
+            "CLAUDE_CODE_DARWIN_ARM64_PATCHED_SHA256",
+        ):
+            self.assertIn(VERSIONS[key], claude_readme)
         self.assertIn(f"Mockingbird pins Claude Code {version}", security)
-        self.assertIn(f"installed official {version} executable", notices)
+        self.assertIn(f"installed official Claude Code {version} executable", notices)
 
     def test_cross_platform_release_certification_is_tracked(self) -> None:
         workflow = (ROOT / ".github" / "workflows" / "verify.yml").read_text()
@@ -623,60 +653,105 @@ class ReleaseTests(unittest.TestCase):
         patcher = (
             ROOT / "claude" / f"patch_claude_{script_version}_selective.py"
         ).read_text()
-        self.assertIn("CLAUDE_CODE_TRUST_LOCAL_DEVELOPMENT_CHANNELS", patcher)
         client_patch = (
             ROOT / "claude" / f"patch_claude_{script_version}.py"
         ).read_text()
         self.assertIn('"linux-x86_64"', client_patch)
         self.assertIn('"darwin-arm64"', client_patch)
-        self.assertIn('string = f"{validator}.string()".encode()', client_patch)
-        self.assertNotIn('string = b"E.string()"', client_patch)
-        self.assertIn("toReversed(),new Set", client_patch)
-        self.assertIn('source:u?"model-default":"auto"', client_patch)
-        self.assertNotIn('i[0].kind==="server"&&i[0].name===', patcher)
+        self.assertIn(
+            "'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'",
+            patcher,
+        )
         binary_support = (ROOT / "claude" / "bun_executable.py").read_text()
         self.assertIn("__BUN", binary_support)
         self.assertIn("codesign", binary_support)
         self.assertIn('RCODESIGN_VERSION = "0.29.0"', binary_support)
         self.assertTrue((ROOT / "claude" / "macos-entitlements.plist").is_file())
         self.assertIn(
-            f'claudeCodePinnedUserAgent  = "claude-cli/{VERSIONS["CLAUDE_CODE_VERSION"]}"',
+            f'claudeCodePinnedUserAgent = "claude-cli/{VERSIONS["CLAUDE_CODE_VERSION"]}"',
             proxy_patch,
         )
-        self.assertIn("foreign platform capability schema present", verifier)
+        self.assertIn("valid ad-hoc hardened runtime with required entitlements", verifier)
+        self.assertIn("none_effort=disabled thinking for custom models", verifier)
         self.assertIn('case "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna":', proxy_patch)
         self.assertIn('defaultEffort = "medium"', proxy_patch)
         self.assertIn('result["auto_compact_window"] = maxInput - 4200', proxy_patch)
-        self.assertIn('{"temporary-272k", 272000}, {"restored-372k", 372000}', proxy_patch)
+        self.assertIn("maxInput = 500000", proxy_patch)
         self.assertIn('result["auto_compact_window"] = 433000', proxy_patch)
         self.assertIn('bridgePinnedClaudeCodeCompaction', proxy_patch)
         self.assertIn('xaiCompactBaseURL', proxy_patch)
-        self.assertIn('x-grok-model-override', proxy_patch)
         self.assertIn('Claude response input_tokens = %d, want 20', proxy_patch)
         self.assertIn('Claude response output_tokens = %d, want 3', proxy_patch)
         self.assertIn('falling back to plaintext summary', proxy_patch)
         self.assertIn('/responses/compact', proxy_patch)
+        self.assertIn("withMockingbirdNoneEffort", proxy_patch)
+        self.assertIn('append([]string{"none"}, info.Thinking.Levels...)', proxy_patch)
         self.assertNotIn('case "gpt-5.6-sol":\n+\t\t\t\t\tdefaultEffort = "low"', proxy_patch)
 
-    def test_each_platform_patch_uses_the_pinned_agent_schema_validator(self) -> None:
+    def test_agent_schema_accepts_raw_model_ids_on_both_supported_platforms(self) -> None:
         claude_dir = ROOT / "claude"
         sys.path.insert(0, str(claude_dir))
         try:
             script_version = VERSIONS["CLAUDE_CODE_VERSION"].replace(".", "_")
             patch_module = importlib.import_module(f"patch_claude_{script_version}")
-            for platform_id in ("linux-x86_64", "darwin-arm64"):
-                patches = patch_module.PATCHES[platform_id]
-                enum_patches = [
-                    (before, replacement)
-                    for before, replacement in patches
-                    if before.endswith(b'.enum(["sonnet","opus","haiku","fable"])')
-                ]
+            self.assertEqual(
+                set(patch_module.PATCHES), {"darwin-arm64", "linux-x86_64"}
+            )
+            for platform_id, validator in (
+                ("darwin-arm64", b"i"),
+                ("linux-x86_64", b"i"),
+            ):
+                replacements = [replacement for _, replacement in patch_module.PATCHES[platform_id]]
                 with self.subTest(platform=platform_id):
-                    self.assertEqual(len(enum_patches), 1)
-                    before, replacement = enum_patches[0]
-                    validator = before.split(b".enum(", 1)[0]
-                    self.assertEqual(replacement, validator + b".string()")
+                    self.assertTrue(
+                        any(
+                            replacement.startswith(b"model:" + validator + b"().optional()")
+                            for replacement in replacements
+                        )
+                    )
         finally:
+            sys.modules.pop(f"patch_claude_{script_version}", None)
+            sys.path.remove(str(claude_dir))
+
+    def test_selective_patch_contract_has_2_1_259_semantic_anchors(self) -> None:
+        claude_dir = ROOT / "claude"
+        sys.path.insert(0, str(claude_dir))
+        try:
+            script_version = VERSIONS["CLAUDE_CODE_VERSION"].replace(".", "_")
+            module_name = f"patch_claude_{script_version}_selective"
+            patch_module = importlib.import_module(module_name)
+            self.assertEqual(
+                set(patch_module.base.PATCHES), {"darwin-arm64", "linux-x86_64"}
+            )
+            semantic_groups = {
+                "gateway": (
+                    b"CLAUDE_CODE_CUSTOM_MODEL_BASE_URL",
+                    b"CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN",
+                    b'X-CLIProxyAPI-Raw-Model-IDs',
+                ),
+                "capabilities": (
+                    b"default_effort",
+                    b"auto_compact_window",
+                    b"max_input_tokens",
+                ),
+                "none effort": (
+                    b'["none","low","medium","high","xhigh","max"]',
+                    b'fn!=="none"',
+                    b'case"none":return"Off"',
+                ),
+                "version marker": (b".VERSION}m (Claude Code)",),
+            }
+            for platform_id, patches in patch_module.base.PATCHES.items():
+                self.assertEqual(len(patches), 43, platform_id)
+                replacements = b"\n".join(replacement for _, replacement in patches)
+                for group, anchors in semantic_groups.items():
+                    for semantic_anchor in anchors:
+                        with self.subTest(
+                            platform=platform_id, group=group, anchor=semantic_anchor
+                        ):
+                            self.assertIn(semantic_anchor, replacements)
+        finally:
+            sys.modules.pop(module_name, None)
             sys.modules.pop(f"patch_claude_{script_version}", None)
             sys.path.remove(str(claude_dir))
 

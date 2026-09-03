@@ -130,6 +130,9 @@ class ProviderSmokeTests(unittest.TestCase):
                 provider_smoke.main()
 
         run_mock.assert_called_once()
+        command = run_mock.call_args.args[0]
+        effort_index = command.index("--effort")
+        self.assertEqual(command[effort_index + 1], "none")
         self.assertEqual(
             run_mock.call_args.kwargs["timeout"],
             provider_smoke.TIMEOUT_SECONDS,
@@ -140,17 +143,11 @@ class ProviderSmokeTests(unittest.TestCase):
         payload = {
             "result": provider_smoke.MARKER,
             "modelUsage": {
-                provider_smoke.MODEL: {
-                    "inputTokens": 1,
-                    "outputTokens": 1,
-                }
+                provider_smoke.MODEL: {"inputTokens": 1, "outputTokens": 1}
             },
         }
         completed = subprocess.CompletedProcess(
-            args=[],
-            returncode=0,
-            stdout=json.dumps(payload),
-            stderr="",
+            args=[], returncode=0, stdout=json.dumps(payload), stderr=""
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -172,11 +169,7 @@ class ProviderSmokeTests(unittest.TestCase):
                 mock.patch.object(
                     sys,
                     "argv",
-                    [
-                        "provider-smoke",
-                        "--docker-linux-artifact",
-                        str(artifact),
-                    ],
+                    ["provider-smoke", "--docker-linux-artifact", str(artifact)],
                 ),
                 mock.patch.object(provider_smoke, "RUNTIME", runtime),
                 mock.patch("subprocess.run", return_value=completed) as run_mock,
@@ -195,11 +188,17 @@ class ProviderSmokeTests(unittest.TestCase):
         self.assertEqual(command[:3], ["docker", "run", "--rm"])
         self.assertIn(f"{client_env}:/client.env:ro", command)
         self.assertIn(f"{artifact}:/claude:ro", command)
-        self.assertIn("--pull=never", command)
-        self.assertIn("--read-only", command)
-        self.assertIn("--cap-drop=ALL", command)
+        for hardening_argument in (
+            "--pull=never",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+        ):
+            self.assertIn(hardening_argument, command)
         self.assertIn(f"--user={os.getuid()}:{os.getgid()}", command)
         self.assertIn(provider_smoke.LINUX_SMOKE_IMAGE, command)
+        self.assertIn("--effort", command)
+        self.assertEqual(command[command.index("--effort") + 1], "none")
         self.assertNotIn("secret", " ".join(command))
 
     def test_client_environment_does_not_inherit_unrelated_host_secrets(self) -> None:

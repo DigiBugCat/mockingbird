@@ -1,4 +1,69 @@
-# Claude Code 2.1.219 selective custom-model patch
+# Claude Code selective custom-model patch
+
+Mockingbird patches a local copy of Claude Code's embedded Bun entry module. It
+does not distribute either the official or patched executable.
+
+## 2.1.259 (current, Linux x86-64 and macOS arm64)
+
+`versions.env` pins `CLAUDE_CODE_VERSION=2.1.259`. The port was semantically
+re-derived from Anthropic's official Linux x86-64 and macOS arm64 executables.
+It is not a blind version replacement or a transplant of minified identifiers
+from 2.1.220 or 2.1.223: those identifiers are build-local and can silently
+refer to unrelated functions in a newer Bun graph.
+
+The 43 exact patch anchors preserve the complete Mockingbird contract across
+Claude Code's new chunked Bun module graph:
+
+- Native `claude-*` models and the `sonnet`, `opus`, `haiku`, and `fable`
+  aliases retain Claude Code's first-party URL, authentication, and capability
+  behavior.
+- Raw custom model IDs use only `CLAUDE_CODE_CUSTOM_MODEL_BASE_URL` and
+  `CLAUDE_CODE_CUSTOM_MODEL_AUTH_TOKEN`; gateway discovery uses that same
+  isolated transport and requests raw IDs.
+- Custom catalog context, output, default-effort, effort-level, and auto-compaction metadata
+  remain attached to the selected raw model, and the concurrency and neutral
+  model-routing patches remain present.
+- Built-in Explore uses `gpt-5.6-luna` with `max` effort; Terra remains absent
+  from Mockingbird's exposed catalog.
+- `none` is retained in the custom-model capability path and request shaping.
+  GPT models send `thinking:{type:"disabled"}` and omit `output_config`.
+- `--version` reports `2.1.259m`, making a patched copy identifiable without
+  changing the upstream version constant used by internal parsers.
+
+Pinned artifact contracts:
+
+```text
+Linux x86-64 official: f7dd62ae415378018cd21dd950eb3bac174ab085830304d3b8b098146bfd47b6
+Linux x86-64 patched:  ccb2f2aac65be9b220af53d05466bc9902708d5ff11b4418f521844218011234
+macOS arm64 official:  884baa38fe1a624be25c4a91568bf5a08b5cf4e7d7acf29b7760e3525d964898
+macOS arm64 patched:   017a1d509561cfb949e2af8defa5aad84badf69333e83a1341ad97c3b6533e09
+```
+
+The macOS output hash includes deterministic ad-hoc signing with `rcodesign`
+0.29.0. Its verification requires a valid hardened-runtime signature and an
+exact match for the checked-in Bun JIT, library-validation, Apple Events, and
+audio-input entitlements. Both platforms require the exact output hash, all
+structural routing markers, and cleared bytecode spans for every patched module.
+
+Rebuild and verify directly on either supported platform:
+
+```bash
+python3 patch_claude_2_1_259_selective.py \
+  ~/.local/share/claude/versions/2.1.259 \
+  /tmp/claude-2.1.259-mockingbird
+python3 verify_claude_2_1_259_selective.py \
+  /tmp/claude-2.1.259-mockingbird
+```
+
+The patcher detects ELF x86-64 or thin Mach-O arm64, requires that platform's
+exact official input hash, and applies its independently derived 43-anchor
+table. The verifier selects the matching deterministic output and structural
+contract. The 2.1.220 machinery below remains historical reference only; it is
+not the current release target.
+
+---
+
+## 2.1.220 (reference)
 
 Mockingbird patches a local copy of Claude Code's embedded Bun entry module. It
 does not distribute either the official or patched executable.
@@ -41,28 +106,28 @@ pinned version/hash below, and writes the patched copy on that machine.
 Pinned official inputs:
 
 ```text
-version: 2.1.219 Linux x86-64
-sha256: 22cfd6f5b3061c0391ba84e9cf8c9deaa37783aac18b004d42ec061e98f00691
+version: 2.1.220 Linux x86-64
+sha256: 674f61f20ff306f3100cf9200e4c36c4b70278b5bef2884549819b942a89c863
 
-version: 2.1.219 macOS arm64
-sha256: a8e806faaefac53c7a0f26523d8a45c60dbef3407b14ef990c75765d08febc82
+version: 2.1.220 macOS arm64
+sha256: 8addc857f3fe64d5a0368af9ee50321b50afb4a6918ba3ef018ab84f5dbbe081
 ```
 
 Deterministic patched outputs:
 
 ```text
-Linux x86-64: 19edf6c0389647484e94b9b1ef7f12ca67a0c6d210b80bad4c1ad813272fd865
-macOS arm64: 06edbe98bbc42efd6f64cc333ec027aa17fcf257a231af9a394d7f550077cbfc
+Linux x86-64: f9815732bd85b92c8dfa19e99aaab4cde9768c7c02902d5eb9c4a175a0fe396a
+macOS arm64: 351f89f1a449517e345d471f64851fb698d5b90cfe76cead180eb633bc79eee1
 ```
 
 Rebuild and verify directly:
 
 ```bash
-python3 patch_claude_2_1_219_selective.py \
-  ~/.local/share/claude/versions/2.1.219 \
-  /tmp/claude-2.1.219-mockingbird
-python3 verify_claude_2_1_219_selective.py \
-  /tmp/claude-2.1.219-mockingbird
+python3 patch_claude_2_1_220_selective.py \
+  ~/.local/share/claude/versions/2.1.220 \
+  /tmp/claude-2.1.220-mockingbird
+python3 verify_claude_2_1_220_selective.py \
+  /tmp/claude-2.1.220-mockingbird
 ```
 
 The patcher detects ELF x86-64 or thin Mach-O arm64, requires that platform's

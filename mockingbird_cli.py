@@ -358,6 +358,11 @@ exec {shlex.quote(str(target))} "$@"
     print(f"installed={target}")
     print(f"launcher={active_link} -> {launcher.name}")
     print(f"official={official_link} -> {source}")
+    print(
+        "restart_required=true "
+        "(exit and relaunch every running Claude process; atomic installation "
+        "does not replace code already mapped into memory)"
+    )
 
 
 def uninstall_claude() -> None:
@@ -529,18 +534,18 @@ def verify_live_catalog() -> None:
         )
         for item in data.get("data", [])
     }
-    expected_ids = {"gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "grok-4.5"}
+    expected_ids = {"gpt-5.6-luna", "gpt-5.6-sol", "grok-4.5"}
     if set(actual) != expected_ids:
         raise ValueError(f"unexpected live custom-model catalog: {actual!r}")
-    for model_id in ("gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"):
+    for model_id in ("gpt-5.6-luna", "gpt-5.6-sol"):
         max_input, max_output, default_effort, auto_compact = actual[model_id]
-        if max_input not in (272000, 372000):
+        if max_input != 500000:
             raise ValueError(f"unexpected {model_id} context limit: {max_input!r}")
         if (max_output, default_effort, auto_compact) != (128000, "medium", max_input - 4200):
             raise ValueError(f"unexpected {model_id} runtime metadata: {actual[model_id]!r}")
     if actual["grok-4.5"] != (500000, 65536, "high", 433000):
         raise ValueError(f"unexpected grok-4.5 runtime metadata: {actual['grok-4.5']!r}")
-    print("live_catalog=ok (provider context detected; four exact models; no inference requests made)")
+    print("live_catalog=ok (500k GPT context; Terra disabled; three exact models; no inference requests made)")
 
 
 def status() -> None:
